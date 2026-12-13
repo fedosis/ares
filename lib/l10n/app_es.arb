@@ -1,5 +1,7 @@
 {
   "attachment_audio_failed": "No se pudo reproducir este audio. Puede que el formato o códec no sea compatible o que se haya superado el límite de tamaño de la vista previa. Reintenta, guarda o comparte el archivo original.",
+  "ng_chat_toolbar_actions": "Acciones de la barra del chat",
+  "ng_chat_toolbar_actions_hint": "Elige los iconos de la barra. Las demás herramientas disponibles siguen en el menú.",
   "attachment_audio_seek": "Posición del audio",
   "@@locale": "es",
   "workspace_workers": "Subagentes activos",

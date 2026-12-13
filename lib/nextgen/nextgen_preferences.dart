@@ -147,6 +147,7 @@ abstract final class NextGenPreferences {
   static const wheelModelPickerKey = 'nextgen_wheel_model_picker';
   static const starredModelsKey = 'nextgen_starred_models';
   static const recentModelsKey = 'nextgen_recent_models';
+  static const chatToolbarActionsKey = 'nextgen_chat_toolbar_actions';
   static const lastSessionKeyPrefix = 'nextgen_last_session.';
 
   /// The connection manager's saved-connection list.

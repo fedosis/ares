@@ -67,6 +67,7 @@ import '../../core/widgets/slash_command_highlight.dart';
 import '../../core/presentation/companion_draft.dart';
 import '../../core/presentation/petdex.dart';
 import '../../core/presentation/presentation_chrome.dart';
+import '../../core/presentation/presentation_scope.dart';
 import '../../core/presentation/radio.dart' show showAresRadioSheet;
 import '../../core/presentation/reading_controls.dart';
 import '../../core/presentation/transcript_reading.dart';
@@ -98,6 +99,7 @@ import '../../core/widgets/prepared_image_recovery.dart';
 import '../../core/services/prepared_image_store.dart';
 import '../../core/services/voice_composer_adapter.dart';
 import '../data/chat_controller.dart';
+import '../chat_toolbar_selection.dart';
 import '../data/nextgen_gateway.dart';
 import '../data/read_aloud.dart';
 import '../data/slash_catalog.dart';
@@ -221,6 +223,8 @@ class _NgChatViewState extends State<NgChatView>
     with WidgetsBindingObserver, TerminalComposerAttachment<NgChatView> {
   bool _companionLeftDuringTurn = false;
   bool _companionUnread = false;
+  bool _toolbarPetFolded = false;
+  bool _toolbarRadioFolded = false;
 
   @override
   SavedConnection get terminalConnection => chat.gateway.connection;
@@ -2704,11 +2708,21 @@ class _NgChatViewState extends State<NgChatView>
   }
 
   Widget _buildChat(NgColors c, NextGenGateway gateway) {
+    final presentation = PresentationScope.maybeOf(context);
+    final selection = NgChatToolbarSelection.forPrefs(
+      NgScope.of(context).prefs,
+    );
     final view = ListenableBuilder(
-      // The radio switching on or off adds or drops its narrow-pane entry.
       listenable: Listenable.merge([
         gateway,
-        presentationToolsListenable(context),
+        selection,
+        _wake,
+        _voiceMode,
+        if (presentation != null) ...[
+          presentation.pet,
+          presentation.radio,
+          presentation.reading,
+        ],
       ]),
       builder: (context, _) {
         final state = gateway.state;
@@ -2717,21 +2731,171 @@ class _NgChatViewState extends State<NgChatView>
         final fileOwner = identical(fileChat.gateway, gateway)
             ? gateway.workspace
             : null;
-        final parentId = chat.storedId;
-        final workers = parentId == null || chat.runtimeId == null
-            ? null
-            : WorkspaceWorkersScreen.capture(
-                chat.gateway.workspace,
-                chat.gateway.connection.label,
-                storedSessionId: parentId,
-              );
-        final showQueue = workers != null && gateway.sessionAuthority;
+
         // Measure the pane, not the window: phones and narrow parallel panes
         // get one tools menu so the app bar never overflows.
         return LayoutBuilder(
           builder: (context, box) {
-            final compactTools = box.maxWidth < 480;
-            final radio = compactTools ? compactRadioTool(context) : null;
+            // LayoutBuilder surrounds Scaffold; AppBar applies SafeArea inside.
+            final slot =
+                (Theme.of(context).iconButtonTheme.style?.minimumSize
+                            ?.resolve({})
+                            ?.width ??
+                        48)
+                    .clamp(48.0, double.infinity);
+            final leading =
+                widget.onClose != null ||
+                widget.agent?.showBack == true ||
+                widget.onOpenSidebar != null;
+            final base =
+                box.maxWidth -
+                MediaQuery.paddingOf(context).horizontal -
+                (leading ? 56 : 0) -
+                (widget.onNewChat != null ? slot : 0) -
+                slot -
+                8;
+            final pet = presentation?.pet.enabled ?? false;
+            final radioEnabled = presentation?.radio.enabled ?? false;
+            final hearts =
+                pet &&
+                _companionUnread &&
+                (presentation?.reading.celebrationHearts ?? false);
+            final chromePet = pet ? 48.0 + (hearts ? 28 : 0) : 0.0;
+            final collapsePet = base < 120 + chromePet;
+            final foldRadio =
+                radioEnabled &&
+                (collapsePet ||
+                    box.maxWidth < 480 ||
+                    base - chromePet - 148 - 2 * slot < 120);
+            _toolbarPetFolded = collapsePet;
+            _toolbarRadioFolded = foldRadio;
+            final chromeWidth = collapsePet
+                ? 0.0
+                : chromePet + (radioEnabled && !foldRadio ? 148 + 2 * slot : 0);
+            final iconBudget = ((base - chromeWidth - 120) / slot)
+                .floor()
+                .clamp(0, 10);
+            bool eligible(String id) => switch (id) {
+              NgChatToolbarAction.find => chat.items.isNotEmpty,
+              NgChatToolbarAction.files =>
+                chat.storedId != null &&
+                    identical(chat.gateway, gateway) &&
+                    !_showSessionFiles,
+              NgChatToolbarAction.wake => _wake.state.offered,
+              NgChatToolbarAction.voice => _voiceMode.hasStatus,
+              NgChatToolbarAction.palette =>
+                widget.onOpenCommandPalette != null,
+              NgChatToolbarAction.browser => chat.storedId != null,
+              NgChatToolbarAction.queue =>
+                chat.storedId != null &&
+                    chat.runtimeId != null &&
+                    identical(chat.gateway, gateway) &&
+                    gateway.sessionAuthority,
+              NgChatToolbarAction.workers =>
+                chat.storedId != null &&
+                    chat.runtimeId != null &&
+                    identical(chat.gateway, gateway),
+              NgChatToolbarAction.history => true,
+              NgChatToolbarAction.usage => chat.usage != null,
+              _ => false,
+            };
+            final icons = [
+              for (final id in NgChatToolbarAction.ordered)
+                if (selection.selected.contains(id) && eligible(id)) id,
+            ].take(iconBudget).toSet();
+            final menu = [
+              for (final id in NgChatToolbarAction.ordered)
+                if (eligible(id) && !icons.contains(id)) id,
+            ];
+            String label(String id) => switch (id) {
+              NgChatToolbarAction.find =>
+                context.sharedL10n.release_chat_find_in_transcript,
+              NgChatToolbarAction.files =>
+                context
+                    .sharedL10n
+                    .release_core_session_files_view_session_files,
+              NgChatToolbarAction.wake => ngL.wake_word_title,
+              NgChatToolbarAction.voice => ngL.voice_engine_title,
+              NgChatToolbarAction.palette => ngL.palette_open,
+              NgChatToolbarAction.browser =>
+                context.sharedL10n.release_chat_open_browser_preview,
+              NgChatToolbarAction.queue =>
+                context
+                    .sharedL10n
+                    .release_core_gateway_queue_screen_gateway_queue,
+              NgChatToolbarAction.workers => ngL.workspace_workers,
+              NgChatToolbarAction.history =>
+                chat.storedId == null
+                    ? ngL.ng_import_claude_or_codex
+                    : ngL.ng_session_history,
+              _ => ngL.ng_usage,
+            };
+            IconData icon(String id) => switch (id) {
+              NgChatToolbarAction.find => Icons.find_in_page_outlined,
+              NgChatToolbarAction.files => Icons.account_tree_outlined,
+              NgChatToolbarAction.palette => Icons.keyboard_command_key,
+              NgChatToolbarAction.browser => Icons.web_asset,
+              NgChatToolbarAction.queue => Icons.queue,
+              NgChatToolbarAction.workers => Icons.hub_outlined,
+              NgChatToolbarAction.history => Icons.manage_history,
+              _ => Icons.data_usage,
+            };
+            Future<void> dispatch(String id) async {
+              if (!mounted || !identical(chat, fileChat) || !eligible(id)) {
+                return;
+              }
+              switch (id) {
+                case NgChatToolbarAction.find:
+                  _reader.currentState?.open();
+                case NgChatToolbarAction.files:
+                  setState(() => _showSessionFiles = true);
+                case NgChatToolbarAction.palette:
+                  widget.onOpenCommandPalette?.call();
+                case NgChatToolbarAction.browser:
+                  final session = chat.storedId;
+                  if (session != null) {
+                    setState(
+                      () => _preview.open(chat.gateway.workspace, session),
+                    );
+                  }
+                case NgChatToolbarAction.queue:
+                  final session = chat.storedId;
+                  if (session != null) _openGatewayQueue(chat, session);
+                case NgChatToolbarAction.workers:
+                  final session = chat.storedId;
+                  if (session != null) {
+                    WorkspaceWorkersScreen.capture(
+                      chat.gateway.workspace,
+                      chat.gateway.connection.label,
+                      storedSessionId: session,
+                    ).open(context);
+                  }
+                case NgChatToolbarAction.history:
+                  _openHistory(chat.storedId);
+                case NgChatToolbarAction.usage:
+                  _showUsage();
+                case NgChatToolbarAction.voice:
+                  await showVoiceEngineSheet(
+                    context,
+                    controller: _voiceMode,
+                    disabled: _liveEngine?.active == true,
+                  );
+                case NgChatToolbarAction.wake:
+                  final wasOn =
+                      _wake.state.listening ||
+                      (_wake.state.enabled && _wake.state.paused);
+                  final ok = await _wake.toggle(
+                    sessionId: chat.storedId ?? chat.runtimeId,
+                  );
+                  if (!ok &&
+                      !wasOn &&
+                      context.mounted &&
+                      _wake.state.notice.isNotEmpty) {
+                    ngToast(context, _wake.state.notice);
+                  }
+              }
+            }
+
             return Scaffold(
               backgroundColor: c.background,
               appBar: AppBar(
@@ -2842,213 +3006,111 @@ class _NgChatViewState extends State<NgChatView>
                         ),
                       ),
                 actions: [
-                  PresentationChrome(
-                    compact: compactTools,
-                    activity: chat.running
-                        ? PetActivity.working
-                        : _companionUnread
-                        ? PetActivity.completed
-                        : PetActivity.idle,
-                    unread: _companionUnread,
-                    onCompose: () {
-                      setState(() => _companionUnread = false);
-                      _focus.requestFocus();
+                  if (!collapsePet)
+                    PresentationChrome(
+                      compact: foldRadio,
+                      activity: chat.running
+                          ? PetActivity.working
+                          : _companionUnread
+                          ? PetActivity.completed
+                          : PetActivity.idle,
+                      unread: _companionUnread,
+                      onCompose: () {
+                        setState(() => _companionUnread = false);
+                        _focus.requestFocus();
+                      },
+                    ),
+                  for (final id in NgChatToolbarAction.ordered)
+                    if (icons.contains(id))
+                      switch (id) {
+                        NgChatToolbarAction.wake => GatewayWakeToolbarButton(
+                          controller: _wake,
+                          sessionId: chat.storedId ?? chat.runtimeId,
+                          onNotice: (msg) => ngToast(context, msg),
+                        ),
+                        NgChatToolbarAction.voice => IconButton(
+                          key: const ValueKey('voice-engine-toolbar'),
+                          tooltip: label(id),
+                          icon: const Icon(Icons.graphic_eq),
+                          onPressed: () => unawaited(dispatch(id)),
+                        ),
+                        _ => IconButton(
+                          key: id == NgChatToolbarAction.history
+                              ? const ValueKey('session-history')
+                              : id == NgChatToolbarAction.palette
+                              ? const ValueKey('app-command-palette-button')
+                              : null,
+                          tooltip: label(id),
+                          icon: Icon(icon(id)),
+                          onPressed: () => unawaited(dispatch(id)),
+                        ),
+                      },
+                  PopupMenuButton<String>(
+                    key: const ValueKey('chat-tools-menu'),
+                    tooltip: context.sharedL10n.release_chat_more_tools,
+                    icon: const Icon(Icons.widgets_outlined),
+                    enabled:
+                        menu.isNotEmpty ||
+                        (pet && collapsePet) ||
+                        (radioEnabled && foldRadio),
+                    onSelected: (tool) {
+                      if (!mounted || !identical(chat, fileChat)) return;
+                      if (tool == 'presentation-compose') {
+                        if (_toolbarPetFolded &&
+                            identical(
+                              presentation,
+                              PresentationScope.maybeOf(context),
+                            ) &&
+                            presentation?.pet.enabled == true) {
+                          setState(() => _companionUnread = false);
+                          _focus.requestFocus();
+                        }
+                      } else if (tool == radioToolValue) {
+                        if (_toolbarRadioFolded &&
+                            identical(
+                              presentation,
+                              PresentationScope.maybeOf(context),
+                            ) &&
+                            presentation?.radio.enabled == true) {
+                          unawaited(
+                            showAresRadioSheet(context, presentation!.radio),
+                          );
+                        }
+                      } else {
+                        unawaited(
+                          dispatch(switch (tool) {
+                            wakeWordToolValue => NgChatToolbarAction.wake,
+                            voiceEngineToolValue => NgChatToolbarAction.voice,
+                            _ => tool,
+                          }),
+                        );
+                      }
                     },
-                  ),
-                  if (chat.items.isNotEmpty)
-                    IconButton(
-                      tooltip:
-                          context.sharedL10n.release_chat_find_in_transcript,
-                      icon: const Icon(Icons.find_in_page_outlined),
-                      onPressed: () => _reader.currentState?.open(),
-                    ),
-                  if (fileId != null && fileOwner != null && !_showSessionFiles)
-                    IconButton(
-                      tooltip: context
-                          .sharedL10n
-                          .release_core_session_files_view_session_files,
-                      icon: const Icon(Icons.account_tree_outlined),
-                      onPressed: () => setState(() => _showSessionFiles = true),
-                    ),
-                  if (!compactTools) ...[
-                    GatewayWakeToolbarButton(
-                      controller: _wake,
-                      sessionId: chat.storedId ?? chat.runtimeId,
-                      onNotice: (msg) => ngToast(context, msg),
-                    ),
-                    if (_voiceMode.hasStatus)
-                      IconButton(
-                        key: const ValueKey('voice-engine-toolbar'),
-                        tooltip: ngL.voice_engine_title,
-                        icon: const Icon(Icons.graphic_eq),
-                        onPressed: () => unawaited(
-                          showVoiceEngineSheet(
-                            context,
-                            controller: _voiceMode,
-                            disabled: _liveEngine?.active == true,
-                          ),
-                        ),
-                      ),
-                    if (widget.onOpenCommandPalette != null)
-                      IconButton(
-                        key: const ValueKey('app-command-palette-button'),
-                        tooltip: ngL.palette_open,
-                        icon: const Icon(Icons.keyboard_command_key),
-                        onPressed: widget.onOpenCommandPalette,
-                      ),
-                    if (chat.storedId case final id?)
-                      IconButton(
-                        tooltip: context
-                            .sharedL10n
-                            .release_chat_open_browser_preview,
-                        icon: const Icon(Icons.web_asset),
-                        onPressed: () => setState(
-                          () => _preview.open(chat.gateway.workspace, id),
-                        ),
-                      ),
-                    if (showQueue)
-                      IconButton(
-                        tooltip: context
-                            .sharedL10n
-                            .release_core_gateway_queue_screen_gateway_queue,
-                        icon: const Icon(Icons.queue),
-                        onPressed: () => _openGatewayQueue(chat, parentId!),
-                      ),
-                    if (workers != null)
-                      IconButton(
-                        tooltip: ngL.workspace_workers,
-                        icon: const Icon(Icons.hub_outlined),
-                        onPressed: () => workers.open(context),
-                      ),
-                    IconButton(
-                      key: const ValueKey('session-history'),
-                      tooltip: chat.storedId == null
-                          ? ngL.ng_import_claude_or_codex
-                          : ngL.ng_session_history,
-                      // Its own icon: Session files next to it is the tree.
-                      icon: const Icon(Icons.manage_history),
-                      onPressed: () => _openHistory(chat.storedId),
-                    ),
-                  ] else
-                    // Narrow panes (< 480 px) fold chat tools into one menu.
-                    ListenableBuilder(
-                      listenable: Listenable.merge([_wake, _voiceMode]),
-                      builder: (context, _) => PopupMenuButton<String>(
-                        key: const ValueKey('chat-tools-menu'),
-                        tooltip: context.sharedL10n.release_chat_more_tools,
-                        icon: const Icon(Icons.widgets_outlined),
-                        onSelected: (tool) async {
-                          if (tool == 'app-command-palette') {
-                            widget.onOpenCommandPalette?.call();
-                            return;
-                          }
-                          if (tool == voiceEngineToolValue) {
-                            await showVoiceEngineSheet(
-                              context,
-                              controller: _voiceMode,
-                              disabled: _liveEngine?.active == true,
-                            );
-                            return;
-                          }
-                          if (tool == wakeWordToolValue) {
-                            final sid = chat.storedId ?? chat.runtimeId;
-                            final wasOn =
-                                _wake.state.listening ||
-                                (_wake.state.enabled && _wake.state.paused);
-                            final ok = await _wake.toggle(sessionId: sid);
-                            if (!ok &&
-                                !wasOn &&
-                                context.mounted &&
-                                _wake.state.notice.isNotEmpty) {
-                              ngToast(context, _wake.state.notice);
-                            }
-                            return;
-                          }
-                          if (tool == radioToolValue) {
-                            final current = compactRadioTool(context);
-                            if (current != null) {
-                              unawaited(showAresRadioSheet(context, current));
-                            }
-                            return;
-                          }
-                          final id = chat.storedId;
-                          if (tool == 'browser' && id != null) {
-                            setState(
-                              () => _preview.open(chat.gateway.workspace, id),
-                            );
-                          }
-                          if (tool == 'queue' && showQueue) {
-                            _openGatewayQueue(chat, parentId!);
-                          }
-                          if (tool == 'workers') workers?.open(context);
-                          if (tool == 'history') _openHistory(id);
-                        },
-                        itemBuilder: (_) => [
-                          if (widget.onOpenCommandPalette != null)
-                            PopupMenuItem(
-                              value: 'app-command-palette',
-                              child: ListTile(
-                                leading: const Icon(Icons.keyboard_command_key),
-                                title: Text(ngL.palette_open),
-                              ),
-                            ),
-                          if (_wake.state.offered)
-                            wakeWordToolItem(context, _wake.state),
-                          if (_voiceMode.hasStatus)
-                            voiceEngineToolItem(context, _voiceMode),
-                          if (chat.storedId != null)
-                            PopupMenuItem(
-                              value: 'browser',
-                              child: ListTile(
-                                leading: const Icon(Icons.web_asset),
-                                title: Text(
-                                  context
-                                      .sharedL10n
-                                      .release_chat_open_browser_preview,
-                                ),
-                              ),
-                            ),
-                          if (showQueue)
-                            PopupMenuItem(
-                              value: 'queue',
-                              child: ListTile(
-                                leading: const Icon(Icons.queue),
-                                title: Text(
-                                  context
-                                      .sharedL10n
-                                      .release_core_gateway_queue_screen_gateway_queue,
-                                ),
-                              ),
-                            ),
-                          if (workers != null)
-                            PopupMenuItem(
-                              value: 'workers',
-                              child: ListTile(
-                                leading: const Icon(Icons.hub_outlined),
-                                title: Text(ngL.workspace_workers),
-                              ),
-                            ),
-                          PopupMenuItem(
-                            value: 'history',
+                    itemBuilder: (context) => [
+                      for (final id in menu)
+                        if (id == NgChatToolbarAction.wake)
+                          wakeWordToolItem(context, _wake.state)
+                        else if (id == NgChatToolbarAction.voice)
+                          voiceEngineToolItem(context, _voiceMode)
+                        else
+                          PopupMenuItem<String>(
+                            value: id,
                             child: ListTile(
-                              leading: const Icon(Icons.manage_history),
-                              title: Text(
-                                chat.storedId == null
-                                    ? ngL.ng_import_claude_or_codex
-                                    : ngL.ng_session_history,
-                              ),
+                              leading: Icon(icon(id)),
+                              title: Text(label(id)),
                             ),
                           ),
-                          if (radio != null) radioToolItem(context),
-                        ],
-                      ),
-                    ),
-                  if (chat.usage != null)
-                    IconButton(
-                      tooltip: ngL.ng_usage,
-                      icon: const Icon(Icons.data_usage),
-                      onPressed: _showUsage,
-                    ),
+                      if (pet && collapsePet)
+                        PopupMenuItem<String>(
+                          value: 'presentation-compose',
+                          child: ListTile(
+                            leading: const Icon(Icons.edit_outlined),
+                            title: Text(context.sharedL10n.appearance_compose),
+                          ),
+                        ),
+                      if (radioEnabled && foldRadio) radioToolItem(context),
+                    ],
+                  ),
                   if (widget.onNewChat != null)
                     IconButton(
                       tooltip: ngL.ng_new_chat,

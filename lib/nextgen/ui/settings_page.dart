@@ -27,6 +27,8 @@ import '../../core/services/tailnet_native.dart' show tailnetNativeBuildEnabled;
 import '../../core/services/tailnet_runtime.dart';
 import '../../core/widgets/tailnet_connection_card.dart';
 import '../../core/widgets/voice_live_controls.dart';
+import '../../core/l10n/l10n.dart';
+import '../chat_toolbar_selection.dart';
 import '../nextgen_preferences.dart';
 import '../theme/nextgen_theme.dart';
 import '../../core/services/local_runtime_platform.dart';
@@ -312,6 +314,76 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
               ),
             ),
             SettingsItem(
+              id: 'ng.chat.toolbar',
+              category: SettingsCategory.chat,
+              title: (l) => l.ng_chat_toolbar_actions,
+              summary: (l) => l.ng_chat_toolbar_actions_hint,
+              builder: (_) {
+                final selection = NgChatToolbarSelection.forPrefs(scope.prefs);
+                return ListenableBuilder(
+                  listenable: selection,
+                  builder: (context, _) => Card(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final id in NgChatToolbarAction.ordered)
+                          CheckboxListTile(
+                            key: ValueKey('ng-toolbar-$id'),
+                            title: Text(switch (id) {
+                              NgChatToolbarAction.find =>
+                                context
+                                    .sharedL10n
+                                    .release_chat_find_in_transcript,
+                              NgChatToolbarAction.files =>
+                                context
+                                    .sharedL10n
+                                    .release_core_session_files_view_session_files,
+                              NgChatToolbarAction.wake => ngL.wake_word_title,
+                              NgChatToolbarAction.voice =>
+                                ngL.voice_engine_title,
+                              NgChatToolbarAction.palette => ngL.palette_open,
+                              NgChatToolbarAction.browser =>
+                                context
+                                    .sharedL10n
+                                    .release_chat_open_browser_preview,
+                              NgChatToolbarAction.queue =>
+                                context
+                                    .sharedL10n
+                                    .release_core_gateway_queue_screen_gateway_queue,
+                              NgChatToolbarAction.workers =>
+                                ngL.workspace_workers,
+                              NgChatToolbarAction.history =>
+                                ngL.ng_session_history,
+                              _ => ngL.ng_usage,
+                            }),
+                            value: selection.selected.contains(id),
+                            onChanged: selection.busy
+                                ? null
+                                : (value) async {
+                                    // A queued callback can outlive the enabled
+                                    // build; busy rejection is not an I/O error.
+                                    if (selection.busy) return;
+                                    if (!await selection.setSelected(
+                                          id,
+                                          value ?? false,
+                                        ) &&
+                                        context.mounted) {
+                                      ngToast(
+                                        context,
+                                        context
+                                            .sharedL10n
+                                            .appearance_save_failed,
+                                      );
+                                    }
+                                  },
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+            SettingsItem(
               id: 'ng.chat.highlightReplies',
               category: SettingsCategory.chat,
               title: (l) => l.ng_highlight_replies,
@@ -359,7 +431,8 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                 title: (_) => 'Agent bubbles',
                 summary: (_) =>
                     'Floating chat bubbles for pinned agents when minimised',
-                terms: (_) => 'bubble bubbles floating chat head minimised overlay',
+                terms: (_) =>
+                    'bubble bubbles floating chat head minimised overlay',
                 builder: (_) => const AgentBubblesSettingsCard(),
               ),
             SettingsItem(

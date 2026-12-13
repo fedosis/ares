@@ -1,5 +1,7 @@
 {
   "attachment_audio_failed": "This audio could not be played. Its format or codec may not be supported, or the preview size limit was exceeded. Retry, or save or share the original file.",
+  "ng_chat_toolbar_actions": "Chat toolbar actions",
+  "ng_chat_toolbar_actions_hint": "Choose which chat tools appear as icons. Other available tools remain in More chat tools.",
   "attachment_audio_seek": "Audio position",
   "workspace_workers": "Live workers",
   "workers_unattached": "Counts only. To steer a worker, choose Live workers in its attached parent chat.",
