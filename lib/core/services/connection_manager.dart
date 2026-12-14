@@ -41,6 +41,7 @@ part 'profile_dashboard_transport.dart';
 part 'host_dashboard_transport.dart';
 part 'host_terminal_socket.dart';
 part 'kanban_dashboard_transport.dart';
+part 'browser_view_dashboard_transport.dart';
 part 'genui_dashboard_transport.dart';
 
 /// The API server answered `session_not_found` for this exact stored id.
@@ -3080,6 +3081,7 @@ class DashboardClient {
       Uri.parse('$_baseUrl/auth/password-login'),
       headers: {
         'Content-Type': 'application/json',
+        ..._customHeaders,
         ...HermesSignInVault.instance.accessHeadersFor(Uri.parse(_baseUrl)),
       },
       body: jsonEncode({
@@ -3147,7 +3149,10 @@ class DashboardClient {
     final res = await _authRequest(
       'GET',
       Uri.parse('$_baseUrl/'),
-      headers: HermesSignInVault.instance.accessHeadersFor(Uri.parse(_baseUrl)),
+      headers: {
+        ..._customHeaders,
+        ...HermesSignInVault.instance.accessHeadersFor(Uri.parse(_baseUrl)),
+      },
     );
     if (res.statusCode != 200) {
       throw DashboardAuthUnavailableException(
@@ -3179,6 +3184,7 @@ class DashboardClient {
         _baseUrl,
         client: _http,
         expiredAccessToken: stale,
+        customHeaders: _customHeaders,
       );
       // The gateway turned the refresh down: the user must sign in again.
       if (session == null) throw const DashboardHttpException(401);
