@@ -8,13 +8,18 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/l10n/l10n.dart';
+import '../../core/free_models/free_models_entry.dart';
 import '../../core/parked_automotive.dart';
 import '../../core/models/connection.dart';
 import '../../core/screens/model_picker_settings_screen.dart';
 import '../../core/screens/settings_screen.dart';
 import '../../core/settings/settings_browser.dart';
 import '../../core/services/notification_prefs.dart';
+import '../../core/services/session_source_filter_preference.dart';
+import '../../core/services/verbose_mode_preference.dart';
 import '../../core/widgets/completion_sound_settings.dart';
 import '../../core/utils/platform_capabilities.dart';
 import '../../core/services/turn_notification_service.dart';
@@ -23,11 +28,9 @@ import '../../core/services/server_profile_switcher.dart';
 import '../../core/widgets/server_profile_sheet.dart';
 import '../data/connection_check.dart';
 import '../../core/widgets/gateway_wake_controls.dart';
-import '../../core/services/tailnet_native.dart' show tailnetNativeBuildEnabled;
 import '../../core/services/tailnet_runtime.dart';
 import '../../core/widgets/tailnet_connection_card.dart';
 import '../../core/widgets/voice_live_controls.dart';
-import '../../core/l10n/l10n.dart';
 import '../chat_toolbar_selection.dart';
 import '../nextgen_preferences.dart';
 import '../theme/nextgen_theme.dart';
@@ -50,10 +53,14 @@ class NgSettingsPage extends StatefulWidget {
     super.key,
     this.initialCategory,
     this.initialTarget,
+    this.catalogueBuilder,
     this.localBackground,
   });
   final SettingsCategory? initialCategory;
   final String? initialTarget;
+
+  /// Reads the available items without opening controls or probing services.
+  final Widget Function(List<SettingsItem>)? catalogueBuilder;
 
   /// Overrides [LocalCloudBackgroundController.instance] (tests).
   final LocalCloudBackgroundController? localBackground;
@@ -72,6 +79,7 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (widget.catalogueBuilder != null) return;
     final gateway = NgScope.of(context).gateway;
     if (identical(_owner, gateway)) return;
     _owner = gateway;
@@ -145,10 +153,17 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
     final scope = NgScope.of(context);
     final conn = scope.connection;
     return ListenableBuilder(
-      listenable: NextGenLook.instance,
+      listenable: Listenable.merge([
+        NextGenLook.instance,
+        TailnetRuntime.instance,
+      ]),
       builder: (context, _) {
         final c = NgColors.of(context);
         final look = NextGenLook.instance;
+        // A compiled flag is not a native capability probe (e.g. on desktop).
+        // Do not mount credential-reading controls until the bridge is ready.
+        final tailnetAvailable = TailnetRuntime.instance.nativeSupportPresent;
+        final canManageTailnet = tailnetAvailable || conn.tailnetEnabled;
         final brightness = Theme.of(context).brightness;
         return SettingsScreen(
           connection: conn,
@@ -156,6 +171,7 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
           connectionManager: scope.connManager,
           initialCategory: widget.initialCategory,
           initialTarget: widget.initialTarget,
+          catalogueBuilder: widget.catalogueBuilder,
           extraItems: [
             SettingsItem(
               id: 'ng.theme',
@@ -455,6 +471,51 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
               ),
             ),
             SettingsItem(
+              id: 'ng.chat.sidebarOrder',
+              category: SettingsCategory.chat,
+              title: (l) => l.ng_sidebar_order,
+              summary: (l) => l.ng_sidebar_groups_first,
+              terms: (l) =>
+                  '${l.ng_sidebar_agents_first} ${l.ng_sidebar_agents_group_chats}',
+              builder: (_) => ValueListenableBuilder<bool>(
+                valueListenable: nextGenSidebarGroupsFirst,
+                builder: (context, groupsFirst, _) => Card(
+                  child: ListTile(
+                    key: const ValueKey('ng-sidebar-order-setting'),
+                    title: Text(ngL.ng_sidebar_order),
+                    subtitle: Text(
+                      groupsFirst
+                          ? ngL.ng_sidebar_groups_first
+                          : ngL.ng_sidebar_agents_first,
+                    ),
+                    trailing: PopupMenuButton<bool>(
+                      key: const ValueKey('ng-sidebar-order-menu'),
+                      tooltip: ngL.ng_sidebar_order,
+                      initialValue: groupsFirst,
+                      onSelected: (value) =>
+                          NextGenPreferences.setSidebarGroupsFirst(
+                            scope.prefs,
+                            value,
+                          ),
+                      itemBuilder: (_) => [
+                        CheckedPopupMenuItem(
+                          value: true,
+                          checked: groupsFirst,
+                          child: Text(ngL.ng_sidebar_groups_first),
+                        ),
+                        CheckedPopupMenuItem(
+                          value: false,
+                          checked: !groupsFirst,
+                          child: Text(ngL.ng_sidebar_agents_first),
+                        ),
+                      ],
+                      icon: const Icon(Icons.swap_vert),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SettingsItem(
               id: 'ng.chat.highlightReplies',
               category: SettingsCategory.chat,
               title: (l) => l.ng_highlight_replies,
@@ -507,13 +568,44 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                 builder: (_) => const AgentBubblesSettingsCard(),
               ),
             SettingsItem(
-              id: 'ng.notifications',
-              category: SettingsCategory.notifications,
-              title: (l) => l.ng_notifications,
-              // The NextGen notification panel lost its mount when settings
-              // moved into scoped categories (only Classic registered one).
-              builder: (_) => const NgNotificationSettings(),
+              id: 'ng.chat.verbose',
+              category: SettingsCategory.chat,
+              title: (l) => l.verbose_mode,
+              summary: (l) => l.show_tool_calls_thinking_and_message_metadata,
+              terms: (l) =>
+                  '${l.verbose_mode} ${l.show_tool_calls_thinking_and_message_metadata}',
+              builder: (_) =>
+                  _VerboseModeSettingsCard(preferences: scope.prefs),
             ),
+            SettingsItem(
+              id: 'ng.chat.sessionSources',
+              category: SettingsCategory.chat,
+              title: (l) => l.session_sources,
+              terms: (l) =>
+                  '${l.session_sources} ${l.telegram_messages} ${l.whatsapp_messages} ${l.discord_chats} ${l.slack_chats} ${l.signal_messages} ${l.command_line_chats} ${l.scheduled_tasks}',
+              builder: (_) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  NgSectionLabel(context.l10n.session_sources),
+                  _SessionSourcesFilter(
+                    preferences: scope.prefs,
+                    connectionId: connectionProfileScopeKey(
+                      conn.id,
+                      conn.gatewayProfile,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (!isParkedAutomotive)
+              SettingsItem(
+                id: 'ng.notifications',
+                category: SettingsCategory.notifications,
+                title: (l) => l.ng_notifications,
+                // The NextGen notification panel lost its mount when settings
+                // moved into scoped categories (only Classic registered one).
+                builder: (_) => const NgNotificationSettings(),
+              ),
             if (!isParkedAutomotive)
               SettingsItem(
                 id: 'voice.gateway',
@@ -685,26 +777,6 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                       ],
                     ),
                   ),
-                  // Embedded Tailscale node controls for this gateway: only in
-                  // builds that embed Tailscale, or when this connection already
-                  // has it on (e.g. a restored backup) so it can be switched off.
-                  // Play/standard/desktop builds would otherwise show a card that
-                  // can only report missing native support.
-                  if (!conn.isLocalDevice &&
-                      (tailnetNativeBuildEnabled ||
-                          TailnetRuntime.instance.nativeSupportPresent ||
-                          conn.tailnetEnabled)) ...[
-                    const SizedBox(height: 12),
-                    NgCard(
-                      key: const ValueKey('ng-settings-tailnet-card'),
-                      child: TailnetConnectionCard(
-                        key: ValueKey('ng-settings-tailnet-${conn.id}'),
-                        connection: conn,
-                        connectionManager: scope.connManager,
-                        onConnectionChanged: (_) => unawaited(scope.reload()),
-                      ),
-                    ),
-                  ],
                   ...[
                     NgSectionLabel(ngL.ng_saved_gateways),
                     NgCard(
@@ -751,6 +823,88 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
                 ],
               ),
             ),
+            SettingsItem(
+              id: 'ng.chat.historyLine',
+              category: SettingsCategory.chat,
+              title: (l) => l.ng_history_line,
+              terms: (l) =>
+                  'history timeline rail ${l.ng_h1tt_timeline_rail_label}',
+              builder: (_) => ValueListenableBuilder<NgHistoryLinePosition>(
+                valueListenable: nextGenHistoryLinePosition,
+                builder: (context, position, _) {
+                  String label(NgHistoryLinePosition value) => switch (value) {
+                    NgHistoryLinePosition.right => ngL.ng_history_line_right,
+                    NgHistoryLinePosition.left => ngL.ng_history_line_left,
+                    NgHistoryLinePosition.off => ngL.ng_off,
+                  };
+                  return Card(
+                    child: ListTile(
+                      key: const ValueKey('ng-history-line-setting'),
+                      title: Text(ngL.ng_history_line),
+                      subtitle: Text(label(position)),
+                      trailing: PopupMenuButton<NgHistoryLinePosition>(
+                        key: const ValueKey('ng-history-line-menu'),
+                        tooltip: ngL.ng_history_line,
+                        initialValue: position,
+                        icon: const Icon(Icons.swap_horiz),
+                        onSelected: (value) =>
+                            NextGenPreferences.setHistoryLinePosition(
+                              scope.prefs,
+                              value,
+                            ),
+                        itemBuilder: (_) => [
+                          for (final value in NgHistoryLinePosition.values)
+                            CheckedPopupMenuItem(
+                              value: value,
+                              checked: value == position,
+                              child: Text(label(value)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            if (!conn.isLocalDevice)
+              SettingsItem(
+                id: 'ng.tailscale',
+                category: SettingsCategory.connections,
+                title: (l) => l.tailnet_title,
+                summary: (l) => tailnetAvailable
+                    ? l.tailnet_subtitle
+                    : l.tailnet_unavailable,
+                showSummaryInSearch: true,
+                terms: (l) =>
+                    'Tailscale tailnet VPN ${l.tailnet_title} ${l.tailnet_subtitle}',
+                builder: (_) => canManageTailnet
+                    ? NgCard(
+                        key: const ValueKey('ng-settings-tailnet-card'),
+                        child: TailnetConnectionCard(
+                          key: ValueKey('ng-settings-tailnet-${conn.id}'),
+                          connection: conn,
+                          connectionManager: scope.connManager,
+                          onConnectionChanged: (_) => unawaited(scope.reload()),
+                        ),
+                      )
+                    : NgCard(
+                        key: const ValueKey('ng-settings-tailnet-unavailable'),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              ngL.tailnet_title,
+                              style: NgType.heading.copyWith(color: c.text),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              ngL.tailnet_unavailable,
+                              style: NgType.body.copyWith(color: c.text2),
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
             // The device account is a normal Hermes dashboard on loopback:
             // model and provider management apply to it as well.
             SettingsItem(
@@ -1096,6 +1250,158 @@ class _NgSettingsPageState extends State<NgSettingsPage> {
   }
 }
 
+class _VerboseModeSettingsCard extends StatefulWidget {
+  const _VerboseModeSettingsCard({required this.preferences});
+
+  final SharedPreferences preferences;
+
+  @override
+  State<_VerboseModeSettingsCard> createState() =>
+      _VerboseModeSettingsCardState();
+}
+
+class _VerboseModeSettingsCardState extends State<_VerboseModeSettingsCard> {
+  @override
+  void initState() {
+    super.initState();
+    VerboseModePreferenceStore.read(widget.preferences);
+  }
+
+  @override
+  void didUpdateWidget(covariant _VerboseModeSettingsCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.preferences, widget.preferences)) {
+      VerboseModePreferenceStore.read(widget.preferences);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: verboseModeEnabled,
+      builder: (context, verbose, _) => Card(
+        child: SwitchListTile(
+          key: const ValueKey('ng-settings-verbose-mode'),
+          title: Text(context.l10n.verbose_mode),
+          subtitle: Text(
+            context.l10n.show_tool_calls_thinking_and_message_metadata,
+          ),
+          secondary: const Icon(Icons.terminal),
+          value: verbose,
+          onChanged: (value) => VerboseModePreferenceStore.setEnabled(
+            value,
+            prefs: widget.preferences,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SessionSourcesFilter extends StatefulWidget {
+  const _SessionSourcesFilter({
+    required this.preferences,
+    required this.connectionId,
+  });
+
+  final SharedPreferences preferences;
+  final String connectionId;
+
+  @override
+  State<_SessionSourcesFilter> createState() => _SessionSourcesFilterState();
+}
+
+class _SessionSourcesFilterState extends State<_SessionSourcesFilter> {
+  Map<String, String> get _knownSources => {
+    'acp': context.l10n.autonomous_agents,
+    'api_server': context.l10n.external_api_clients,
+    'cli': context.l10n.command_line_chats,
+    'cron': context.l10n.scheduled_tasks,
+    'desktop': context.l10n.desktop_app,
+    'discord': context.l10n.discord_chats,
+    'gateway': context.l10n.gateway_api_access,
+    'mobile': context.l10n.phone_or_tablet,
+    'signal': context.l10n.signal_messages,
+    'slack': context.l10n.slack_chats,
+    'telegram': context.l10n.telegram_messages,
+    'tool': context.l10n.developer_tool_calls,
+    'tui': context.l10n.terminal_sessions,
+    'whatsapp': context.l10n.whatsapp_messages,
+  };
+
+  late Set<String> _excluded;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    sessionSourceFilterChanges.addListener(_sync);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SessionSourcesFilter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.connectionId != widget.connectionId ||
+        !identical(oldWidget.preferences, widget.preferences)) {
+      _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    sessionSourceFilterChanges.removeListener(_sync);
+    super.dispose();
+  }
+
+  void _load() {
+    _excluded = readExcludedSessionSources(
+      widget.preferences,
+      widget.connectionId,
+    ).toSet();
+  }
+
+  void _sync() {
+    if (!mounted) return;
+    setState(_load);
+  }
+
+  Future<void> _toggle(String source, bool enabled) async {
+    setState(() {
+      if (enabled) {
+        _excluded.remove(source);
+      } else {
+        _excluded.add(source);
+      }
+    });
+    await saveExcludedSessionSources(
+      widget.preferences,
+      widget.connectionId,
+      _excluded,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = _knownSources.entries.toList()
+      ..sort((a, b) => a.value.compareTo(b.value));
+    return Card(
+      key: const ValueKey('ng-settings-session-sources'),
+      child: Column(
+        children: [
+          for (final entry in entries)
+            CheckboxListTile(
+              key: ValueKey('ng-session-source-${entry.key}'),
+              dense: true,
+              title: Text(entry.value),
+              value: !_excluded.contains(entry.key),
+              onChanged: (checked) => _toggle(entry.key, checked ?? true),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Kyllene's notification settings: replies and requests while the app is
 /// out of sight, and keeping a running reply connected in the background.
 class NgNotificationSettings extends StatelessWidget {
@@ -1189,6 +1495,55 @@ class NgNotificationSettings extends StatelessWidget {
                     ngL.background_task_completed_description,
                     _jobKinds,
                   ),
+                  SwitchListTile(
+                    key: const ValueKey('ng-notify-free-models-new'),
+                    contentPadding: _row,
+                    title: Text(ngL.ng_free_models_notify_new_title),
+                    subtitle: Text(ngL.ng_free_models_notify_new_hint),
+                    value:
+                        on &&
+                        prefs.kindEnabled(HermesNotificationKind.newFreeModels),
+                    onChanged: on
+                        ? (v) => unawaited(
+                            FreeModelsMonitorRegistry.resolve(
+                              context,
+                            ).setNotificationKindEnabled(
+                              HermesNotificationKind.newFreeModels,
+                              v,
+                            ),
+                          )
+                        : null,
+                  ),
+                  SwitchListTile(
+                    key: const ValueKey('ng-notify-free-models-unavailable'),
+                    contentPadding: _row,
+                    title: Text(ngL.ng_free_models_notify_unavailable_title),
+                    subtitle: Text(ngL.ng_free_models_notify_unavailable_hint),
+                    value:
+                        on &&
+                        prefs.kindEnabled(
+                          HermesNotificationKind.assignedFreeModelUnavailable,
+                        ),
+                    onChanged: on
+                        ? (v) => unawaited(
+                            FreeModelsMonitorRegistry.resolve(
+                              context,
+                            ).setNotificationKindEnabled(
+                              HermesNotificationKind
+                                  .assignedFreeModelUnavailable,
+                              v,
+                            ),
+                          )
+                        : null,
+                  ),
+                  if (!isParkedAutomotive)
+                    ListTile(
+                      key: const ValueKey('ng-open-free-models'),
+                      contentPadding: _row,
+                      title: Text(ngL.ng_free_models_open_monitor),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => unawaited(openFreeModelsPage(context)),
+                    ),
                   CompletionSoundSettings(
                     prefs: prefs,
                     contentPadding: _row,

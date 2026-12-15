@@ -15,8 +15,11 @@ import '../bots/room_medallion.dart';
 import '../l10n/l10n.dart';
 import '../services/connection_manager.dart';
 import '../services/connection_mutation_barrier.dart';
+import '../services/cross_machine_rooms.dart';
+import '../services/live_change_refresher.dart';
 import '../services/remote_workspace.dart';
 import 'bot_profile_forms.dart';
+import 'cross_machine_room_widgets.dart';
 
 /// Draft values submitted by [CreateRoomSheet].
 @immutable
@@ -25,6 +28,7 @@ class CreateRoomDraft {
     required this.name,
     required this.roomId,
     required this.members,
+    this.peerBots = const [],
     this.customImageDataUrl,
     this.purpose = '',
     this.notes = '',
@@ -35,6 +39,7 @@ class CreateRoomDraft {
   final String name;
   final String roomId;
   final List<RoomMember> members;
+  final List<DiscoveredPeerBot> peerBots;
   final String? customImageDataUrl;
   final String purpose;
   final String notes;
@@ -63,6 +68,11 @@ class RoomSettingsResult {
   final bool disbanded;
 }
 
+/// Unique selection key for [RoomMemberPicker] so a local profile and a peer
+/// member sharing the same profile name never collide.
+String roomMemberSelectionKey(RoomMember member) =>
+    member.isPeer ? 'peer:${member.memberId}' : member.profile;
+
 /// One selectable agent in [RoomMemberPicker].
 @immutable
 class RoomMemberOption {
@@ -84,6 +94,10 @@ class RoomMemberOption {
   /// Peer members from another gateway cannot be removed via
   /// `groups.members.update`, so they remain locked in the picker.
   final bool locked;
+
+  String get selectionKey => locked && existingMember != null
+      ? 'peer:${existingMember!.memberId}'
+      : profile;
 
   RoomMember toMember() {
     final kept = existingMember;
@@ -108,16 +122,18 @@ List<RoomMemberOption> buildRoomMemberOptions({
   final rosterByName = <String, BotRosterProfile>{
     for (final bot in roster) bot.name: bot,
   };
-  final existingByProfile = <String, RoomMember>{
-    for (final member in existingMembers) member.profile: member,
+  final existingLocalByProfile = <String, RoomMember>{
+    for (final member in existingMembers)
+      if (!member.isPeer) member.profile: member,
   };
   final seen = <String>{};
   final options = <RoomMemberOption>[];
 
   void addProfile(String profile, {RoomMember? existing}) {
-    if (!seen.add(profile)) return;
-    final bot = rosterByName[profile];
-    final isPeer = existing?.target?['kind'] == 'peer';
+    final isPeer = existing?.isPeer == true;
+    final key = isPeer ? 'peer:${existing!.memberId}' : profile;
+    if (!seen.add(key)) return;
+    final bot = isPeer ? null : rosterByName[profile];
     final title = bot != null
         ? bot.title
         : (existing != null ? existing.title : profile);
@@ -143,11 +159,11 @@ List<RoomMemberOption> buildRoomMemberOptions({
 
   if (seatableProfiles != null) {
     for (final profile in seatableProfiles) {
-      addProfile(profile, existing: existingByProfile[profile]);
+      addProfile(profile, existing: existingLocalByProfile[profile]);
     }
   } else {
     for (final bot in roster) {
-      addProfile(bot.name, existing: existingByProfile[bot.name]);
+      addProfile(bot.name, existing: existingLocalByProfile[bot.name]);
     }
   }
 
@@ -155,7 +171,8 @@ List<RoomMemberOption> buildRoomMemberOptions({
 }
 
 /// Shared seatable-member chip picker used by both [CreateRoomSheet] and
-/// [RoomSettingsScreen].
+/// [RoomSettingsScreen]. Honours the server's [maxMembers] cap (6) and locks
+/// peer seats that cannot be changed locally.
 class RoomMemberPicker extends StatelessWidget {
   const RoomMemberPicker({
     super.key,
@@ -163,27 +180,40 @@ class RoomMemberPicker extends StatelessWidget {
     required this.selectedProfiles,
     required this.enabled,
     required this.onToggle,
+    this.maxMembers = roomMaxMembers,
   });
 
   final List<RoomMemberOption> options;
   final Set<String> selectedProfiles;
   final bool enabled;
   final void Function(String profile, bool selected) onToggle;
+  final int maxMembers;
 
   @override
   Widget build(BuildContext context) {
+    final atMax = selectedProfiles.length >= maxMembers;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final option in options)
-          FilterChip(
-            key: Key('room-member-chip-${option.profile}'),
-            label: Text(option.title),
-            selected: selectedProfiles.contains(option.profile),
-            onSelected: enabled && !option.locked
-                ? (v) => onToggle(option.profile, v)
-                : null,
+          Builder(
+            builder: (_) {
+              final keyId = option.selectionKey;
+              final isSelected = selectedProfiles.contains(keyId);
+              final canTap =
+                  enabled && !option.locked && (isSelected || !atMax);
+              return FilterChip(
+                key: option.locked
+                    ? Key(
+                        'room-member-chip-peer-${option.existingMember?.memberId ?? option.profile}',
+                      )
+                    : Key('room-member-chip-${option.profile}'),
+                label: Text(option.title),
+                selected: isSelected,
+                onSelected: canTap ? (v) => onToggle(keyId, v) : null,
+              );
+            },
           ),
       ],
     );
@@ -438,6 +468,9 @@ class CreateRoomSheet extends StatefulWidget {
     this.avatarOf,
     this.localPantheon = const {},
     this.pickAvatarImage,
+    this.homeConnection,
+    this.peerConnectionsLoader,
+    this.openPeerSession,
   });
 
   final List<BotRosterProfile> roster;
@@ -445,6 +478,9 @@ class CreateRoomSheet extends StatefulWidget {
   final Uint8List? Function(BotRosterProfile bot)? avatarOf;
   final Map<String, PantheonLook> localPantheon;
   final Future<String?> Function()? pickAvatarImage;
+  final SavedConnection? homeConnection;
+  final PeerConnectionsLoader? peerConnectionsLoader;
+  final PeerGatewaySessionOpener? openPeerSession;
 
   /// Submits the draft; returns null on success (sheet closes) or an error
   /// message to display inline while preserving typed input.
@@ -459,6 +495,16 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
   final _purposeInput = TextEditingController();
   final _notesInput = TextEditingController();
   final Set<String> _selected = {};
+  final Map<String, DiscoveredPeerBot> _selectedPeers = {};
+  List<SavedConnection> _peerConnections = const [];
+  String? _selectedPeerConnectionId;
+  int _peerPickerEpoch = 0;
+  int _peerRefreshGen = 0;
+  bool _disposed = false;
+  List<DiscoveredPeerBot> _discoveredPeerBots = const [];
+  bool _discoveringPeers = false;
+  String? _peerDiscoveryError;
+  Object? _homeAccount;
   bool _contextExpanded = false;
   String _routing = 'everyone';
   String _leadMemberId = '';
@@ -473,6 +519,150 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
   void initState() {
     super.initState();
     _nameInput.addListener(_onInputChanged);
+    final home = widget.homeConnection;
+    if (home != null) {
+      _homeAccount = ConnectionMutationBarrier.capture(home.id);
+    }
+    ConnectionMutationBarrier.addListener(_onConnectionsChanged);
+    if (widget.capabilities?.seatsPeers == true &&
+        widget.peerConnectionsLoader != null) {
+      unawaited(_loadPeerConnections());
+    }
+  }
+
+  void _onConnectionsChanged() {
+    if (!mounted || _disposed) return;
+    final staleIds = <String>{
+      for (final c in _peerConnections)
+        if (!c.isSnapshotCurrent) c.id,
+      for (final b in _discoveredPeerBots)
+        if (!b.connection.isSnapshotCurrent) b.connection.id,
+      for (final b in _selectedPeers.values)
+        if (!b.connection.isSnapshotCurrent) b.connection.id,
+    };
+    if (staleIds.isEmpty) return;
+    _invalidateStalePeers(staleIds);
+    unawaited(_refreshPeerConnections(preserveSelection: false));
+  }
+
+  void _invalidateStalePeers(Set<String> staleIds) {
+    setState(() {
+      _selectedPeers.removeWhere(
+        (_, b) =>
+            staleIds.contains(b.connection.id) || !b.connection.isSnapshotCurrent,
+      );
+      if (_discoveredPeerBots.any(
+        (b) =>
+            staleIds.contains(b.connection.id) || !b.connection.isSnapshotCurrent,
+      )) {
+        _discoveredPeerBots = const [];
+      }
+      if (_selectedPeerConnectionId != null &&
+          staleIds.contains(_selectedPeerConnectionId)) {
+        _selectedPeerConnectionId = null;
+        _peerPickerEpoch++;
+      }
+      _peerDiscoveryError = context.sharedL10n.ng_h1xm_peer_changed_refresh;
+    });
+  }
+
+  Future<void> _loadPeerConnections() =>
+      _refreshPeerConnections(preserveSelection: true);
+
+  Future<void> _refreshPeerConnections({required bool preserveSelection}) async {
+    final loader = widget.peerConnectionsLoader;
+    if (loader == null || !mounted || _disposed) return;
+    final gen = ++_peerRefreshGen;
+    try {
+      final loaded = await loader();
+      if (!mounted || _disposed || gen != _peerRefreshGen) return;
+      setState(() {
+        _peerConnections = loaded;
+        if (preserveSelection) {
+          _selectedPeerConnectionId = loaded.isNotEmpty
+              ? loaded.first.id
+              : null;
+        } else if (_selectedPeerConnectionId != null &&
+            !loaded.any(
+              (c) => c.id == _selectedPeerConnectionId && c.isSnapshotCurrent,
+            )) {
+          _selectedPeerConnectionId = null;
+        }
+        _peerPickerEpoch++;
+      });
+    } catch (_) {
+      // Peer connections are optional for creating a room.
+    }
+  }
+
+  Future<void> _discoverPeerBots() async {
+    final home = widget.homeConnection;
+    final peer = _peerConnections
+        .where((c) => c.id == _selectedPeerConnectionId)
+        .firstOrNull;
+    if (home == null || peer == null || _discoveringPeers || _busy) return;
+    final l = context.sharedL10n;
+    if (!peer.isSnapshotCurrent) {
+      _invalidateStalePeers({peer.id});
+      await _refreshPeerConnections(preserveSelection: false);
+      return;
+    }
+    setState(() {
+      _discoveringPeers = true;
+      _peerDiscoveryError = null;
+      _discoveredPeerBots = const [];
+    });
+    try {
+      final coordinator = CrossMachineRoomCoordinator(
+        homeConnection: home,
+        openPeerSession: widget.openPeerSession,
+      );
+      final result = await coordinator.discoverPeerConnection(
+        peer,
+        homeStillCurrent: () =>
+            mounted &&
+            !_disposed &&
+            ConnectionMutationBarrier.isCurrent(home.id, _homeAccount),
+      );
+      if (!mounted || _disposed) return;
+      setState(() {
+        _discoveredPeerBots = result.bots;
+        _discoveringPeers = false;
+        if (result.bots.isEmpty) {
+          _peerDiscoveryError = l.ng_h1xm_peer_no_bots(peer.label);
+        }
+      });
+    } on WorkspaceException catch (e) {
+      if (!mounted || _disposed) return;
+      if (e.reason == WorkspaceFailure.stale && !peer.isSnapshotCurrent) {
+        setState(() => _discoveringPeers = false);
+        _invalidateStalePeers({peer.id});
+        await _refreshPeerConnections(preserveSelection: false);
+        return;
+      }
+      setState(() {
+        _discoveringPeers = false;
+        _peerDiscoveryError = l.ng_h1xm_peer_discover_failed(peer.label, '$e');
+      });
+    } catch (e) {
+      if (!mounted || _disposed) return;
+      setState(() {
+        _discoveringPeers = false;
+        _peerDiscoveryError = l.ng_h1xm_peer_discover_failed(peer.label, '$e');
+      });
+    }
+  }
+
+  void _togglePeerBot(DiscoveredPeerBot bot, bool selected) {
+    setState(() {
+      if (selected) {
+        if (_selected.length + _selectedPeers.length < roomMaxMembers) {
+          _selectedPeers[bot.selectionKey] = bot;
+        }
+      } else {
+        _selectedPeers.remove(bot.selectionKey);
+      }
+    });
   }
 
   void _onInputChanged() {
@@ -481,6 +671,8 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
 
   @override
   void dispose() {
+    _disposed = true;
+    ConnectionMutationBarrier.removeListener(_onConnectionsChanged);
     _nameInput.removeListener(_onInputChanged);
     _nameInput.dispose();
     _purposeInput.dispose();
@@ -590,13 +782,71 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
     });
   }
 
+  List<RoomMember> _allContextMembers(
+    List<RoomMember> localMembers,
+    List<DiscoveredPeerBot> peerBots,
+  ) {
+    if (peerBots.isEmpty) return localMembers;
+    final built = buildCrossMachineRoster(
+      localMembers: localMembers,
+      peerBots: peerBots,
+    );
+    if (built.isOk) return built.members;
+    return [
+      ...localMembers,
+      for (final p in peerBots)
+        RoomMember(
+          memberId: p.profile.handle,
+          profile: p.profile.name,
+          handle: p.profile.handle,
+          displayName: '${p.profile.title} · ${p.connection.label}',
+        ),
+    ];
+  }
+
   Future<void> _submit(List<RoomMember> members) async {
     if (_busy) return;
     final trimmedName = _nameInput.text.trim();
-    if (trimmedName.isEmpty || members.isEmpty) return;
-    if (_routing == 'lead' &&
-        !members.any((m) => m.memberId == _leadMemberId)) {
+    final peerBots = _selectedPeers.values.toList(growable: false);
+    final totalSelected = members.length + peerBots.length;
+    final hasEnough = peerBots.isEmpty
+        ? members.isNotEmpty
+        : totalSelected >= roomMinMembers;
+    if (trimmedName.isEmpty || !hasEnough || totalSelected > roomMaxMembers) {
       return;
+    }
+    final allMembers = _allContextMembers(members, peerBots);
+    if (_routing == 'lead' &&
+        !allMembers.any((m) => m.memberId == _leadMemberId)) {
+      return;
+    }
+    if (peerBots.isNotEmpty) {
+      final l = context.sharedL10n;
+      Future<bool> rejectIfAnyPeerStale() async {
+        final staleIds = <String>{
+          for (final p in peerBots)
+            if (!p.connection.isSnapshotCurrent) p.connection.id,
+        };
+        if (staleIds.isEmpty) return false;
+        _invalidateStalePeers(staleIds);
+        setState(() => _submitError = l.ng_h1xm_peer_changed_refresh);
+        await _refreshPeerConnections(preserveSelection: false);
+        return true;
+      }
+
+      if (await rejectIfAnyPeerStale()) return;
+      if (!mounted) return;
+      final homeLabel = widget.homeConnection?.label ?? '';
+      final confirmed = await showPeerGrantConfirmationDialog(
+        context,
+        homeLabel: homeLabel,
+        targets: [
+          for (final p in peerBots)
+            '@${p.profile.handle} (${p.connection.label} · ${p.targetState.endpointUrl})',
+        ],
+      );
+      if (!confirmed || !mounted || _disposed) return;
+      if (await rejectIfAnyPeerStale()) return;
     }
     setState(() {
       _busy = true;
@@ -614,6 +864,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
         name: trimmedName,
         roomId: roomId,
         members: members,
+        peerBots: peerBots,
         customImageDataUrl: _customImageDataUrl,
         purpose: _purposeInput.text,
         notes: _notesInput.text,
@@ -638,13 +889,21 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
     final c = NgColors.of(context);
     final options = _options;
     final members = _selectedMembers(options);
+    final peerBots = _selectedPeers.values.toList(growable: false);
+    final allMembers = _allContextMembers(members, peerBots);
+    final totalSelected = members.length + peerBots.length;
+    final hasEnoughMembers = peerBots.isEmpty
+        ? members.isNotEmpty
+        : totalSelected >= roomMinMembers;
     final leadMissing =
-        _routing == 'lead' && !members.any((m) => m.memberId == _leadMemberId);
+        _routing == 'lead' &&
+        !allMembers.any((m) => m.memberId == _leadMemberId);
     final canCreate =
         !_busy &&
         !_pickingImage &&
         _nameInput.text.trim().isNotEmpty &&
-        members.isNotEmpty &&
+        hasEnoughMembers &&
+        totalSelected <= roomMaxMembers &&
         !leadMissing;
 
     return SafeArea(
@@ -685,7 +944,7 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
                 ),
                 const SizedBox(height: 12),
                 RoomImageControls(
-                  members: members,
+                  members: allMembers,
                   roster: widget.roster,
                   avatarOf: widget.avatarOf,
                   localPantheon: widget.localPantheon,
@@ -714,10 +973,36 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
                   options: options,
                   selectedProfiles: _selected,
                   enabled: !_busy,
+                  maxMembers: (roomMaxMembers - _selectedPeers.length).clamp(
+                    0,
+                    roomMaxMembers,
+                  ),
                   onToggle: _toggleMember,
                 ),
+                if (widget.capabilities?.seatsPeers == true &&
+                    _peerConnections.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  CreateRoomPeerPickerSection(
+                    peerConnections: _peerConnections,
+                    selectedPeerConnectionId: _selectedPeerConnectionId,
+                    peerPickerEpoch: _peerPickerEpoch,
+                    onPeerConnectionChanged: (id) => setState(() {
+                      _selectedPeerConnectionId = id;
+                      _discoveredPeerBots = const [];
+                      _peerDiscoveryError = null;
+                    }),
+                    onDiscover: () => unawaited(_discoverPeerBots()),
+                    discovering: _discoveringPeers,
+                    discoveryError: _peerDiscoveryError,
+                    discoveredBots: _discoveredPeerBots,
+                    selectedPeerKeys: _selectedPeers.keys.toSet(),
+                    totalSelectedCount: totalSelected,
+                    enabled: !_busy,
+                    onTogglePeerBot: _togglePeerBot,
+                  ),
+                ],
                 const SizedBox(height: 12),
-                if (members.isEmpty)
+                if (members.isEmpty && _selectedPeers.isEmpty)
                   Text(
                     l10n.ng_bots_select_member,
                     style: NgType.caption.copyWith(color: c.text2),
@@ -778,10 +1063,11 @@ class _CreateRoomSheetState extends State<CreateRoomSheet> {
                       notesController: _notesInput,
                       routing: _routing,
                       leadMemberId: _leadMemberId,
-                      members: members,
+                      members: allMembers,
                       roster: widget.roster,
                       enabled: !_busy,
-                      onRoutingChanged: (r) => _onRoutingChanged(r, members),
+                      onRoutingChanged: (r) =>
+                          _onRoutingChanged(r, allMembers),
                       onLeadChanged: (id) => setState(() => _leadMemberId = id),
                     ),
                   ],
@@ -849,10 +1135,15 @@ class RoomSettingsScreen extends StatefulWidget {
   State<RoomSettingsScreen> createState() => _RoomSettingsScreenState();
 }
 
-class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
+class _RoomSettingsScreenState extends State<RoomSettingsScreen>
+    with WidgetsBindingObserver {
   WorkspacePane? _pane;
   WorkspaceTarget? _target;
   Object? _account;
+  void Function()? _unwatchGroups;
+  final _groupsBroadcasts = BroadcastIdDeduper();
+  LiveChangeRefresher? _roomRefresher;
+  bool _appActive = true;
 
   late RoomSummary _room;
   RoomCapabilities? _caps;
@@ -895,8 +1186,26 @@ class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
     _account = ConnectionMutationBarrier.capture(widget.route.connectionId);
     ConnectionMutationBarrier.addListener(_onAccountChanged);
     RoomImageStore.revision.addListener(_onRoomImagesChanged);
+    WidgetsBinding.instance.addObserver(this);
+    _roomRefresher = LiveChangeRefresher(
+      refresh: _refreshFromLiveChange,
+      isVisible: () =>
+          !_mutating &&
+          !_loading &&
+          isWidgetRouteVisible(
+            context,
+            mounted: mounted,
+            appActive: _appActive,
+          ),
+    );
     unawaited(_loadDeviceState());
     unawaited(_load());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appActive = state == AppLifecycleState.resumed;
+    if (!_appActive) _roomRefresher?.cancelPending();
   }
 
   void _onInputChanged() {
@@ -905,6 +1214,10 @@ class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _unwatchGroups?.call();
+    _unwatchGroups = null;
+    _roomRefresher?.dispose();
     RoomImageStore.revision.removeListener(_onRoomImagesChanged);
     ConnectionMutationBarrier.removeListener(_onAccountChanged);
     _nameInput
@@ -951,11 +1264,55 @@ class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
   Future<WorkspaceTarget> _bound() async {
     final existing = _target;
     if (existing != null && existing.isCurrent) return existing;
+    _unwatchGroups?.call();
+    _unwatchGroups = null;
     _pane?.close();
     final pane = _pane = widget.owner.pane();
     final bound = await pane.bind(widget.route);
+    if (!mounted || !identical(pane, _pane)) return bound;
     _target = bound;
+    _unwatchGroups = bound.liveEventWatcher?.call(const {'groups.changed'}, (
+      event,
+    ) {
+      if (!_groupsBroadcasts.accept(event.data['broadcast_id'])) return;
+      if (!matchesGroupsChanged(event.data, roomId: _room.roomId)) return;
+      _roomRefresher?.notify();
+    });
     return bound;
+  }
+
+  Future<void> _refreshFromLiveChange() async {
+    final target = _target;
+    if (target == null || !_owns(target) || _mutating) return;
+    try {
+      final fresh = await target.roomState(_room.roomId);
+      if (!_owns(target) || _mutating) return;
+      final nameDirty = _nameInput.text.trim() != _room.name;
+      final contextDirty =
+          _purposeInput.text.trim() != _savedContext.purpose.trim() ||
+          _notesInput.text.trim() != _savedContext.notes.trim() ||
+          _routing != _savedContext.routing ||
+          (_routing == 'lead' && _leadMemberId != _savedContext.leadMemberId);
+      final membersDirty = _membersChanged;
+      setState(() {
+        _room = fresh.room;
+        _savedContext = fresh.context ?? const RoomContext();
+        if (!nameDirty) _nameInput.text = _room.name;
+        if (!contextDirty) {
+          _purposeInput.text = _savedContext.purpose;
+          _notesInput.text = _savedContext.notes;
+          _routing = _savedContext.routing;
+          _leadMemberId = _savedContext.leadMemberId;
+        }
+        if (!membersDirty) {
+          _selectedProfiles = {
+            for (final m in _room.members) roomMemberSelectionKey(m),
+          };
+        }
+      });
+    } catch (_) {
+      // Quiet live refresh: user-initiated reloads surface errors.
+    }
   }
 
   Future<void> _loadDeviceState() async {
@@ -987,7 +1344,9 @@ class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
       _notesInput.text = _savedContext.notes;
       _routing = _savedContext.routing;
       _leadMemberId = _savedContext.leadMemberId;
-      _selectedProfiles = {for (final m in _room.members) m.profile};
+      _selectedProfiles = {
+        for (final m in _room.members) roomMemberSelectionKey(m),
+      };
     }
   }
 
@@ -1255,11 +1614,11 @@ class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
 
   List<RoomMember> _selectedMembers(List<RoomMemberOption> options) => [
     for (final option in options)
-      if (_selectedProfiles.contains(option.profile)) option.toMember(),
+      if (_selectedProfiles.contains(option.selectionKey)) option.toMember(),
   ];
 
   bool get _membersChanged {
-    final current = {for (final m in _room.members) m.profile};
+    final current = {for (final m in _room.members) roomMemberSelectionKey(m)};
     if (current.length != _selectedProfiles.length) return true;
     return !current.containsAll(_selectedProfiles);
   }
@@ -1286,7 +1645,9 @@ class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
       if (!_owns(target)) return;
       setState(() {
         _room = updated;
-        _selectedProfiles = {for (final m in updated.members) m.profile};
+        _selectedProfiles = {
+          for (final m in updated.members) roomMemberSelectionKey(m),
+        };
         if (_routing == 'lead' &&
             !updated.members.any((m) => m.memberId == _leadMemberId)) {
           _leadMemberId = updated.members.isNotEmpty
@@ -1646,6 +2007,20 @@ class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
                           ),
                           const SizedBox(height: 8),
                           Text(
+                            l10n.ng_h1mg_room_members_range_note,
+                            key: const Key('room-settings-members-range'),
+                            style: NgType.caption.copyWith(color: c.text2),
+                          ),
+                          if (_selectedProfiles.length >= roomMaxMembers) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              l10n.ng_h1mg_room_members_max_reached,
+                              key: const Key('room-settings-members-max'),
+                              style: NgType.caption.copyWith(color: c.warning),
+                            ),
+                          ],
+                          const SizedBox(height: 4),
+                          Text(
                             l10n.ng_room_members_idle_note,
                             style: NgType.caption.copyWith(color: c.text2),
                           ),
@@ -1679,6 +2054,8 @@ class _RoomSettingsScreenState extends State<RoomSettingsScreen> {
                               onPressed:
                                   !_mutating &&
                                       _selectedProfiles.isNotEmpty &&
+                                      _selectedProfiles.length <=
+                                          roomMaxMembers &&
                                       _membersChanged
                                   ? () => unawaited(_saveMembers())
                                   : null,

@@ -6,7 +6,9 @@ import 'nextgen_gateway.dart';
 /// moving branch is never installed; `test/server_plugins_test.dart` ties each
 /// pin to the plugin files this build ships.
 const aresServerPluginsRef = '418ea2e80e3d3fea1cf25780164b2b51ef912eda';
-const aresHostBrowserPluginRef = 'a3250b3823abcd783dec1764f8aa6d70f7ea5e9b';
+const aresHostBrowserPluginRef = '66cada527e522d7026da97b2216cea6a4fee878e';
+// Reviewed source revision; publication is a separate operator-approved step.
+const aresMobilePushPluginRef = '2cf5e7122e9f8b8bbb9ed635999b46398a714375';
 
 enum ServerPluginId {
   hostBrowser,
@@ -76,7 +78,7 @@ const serverPlugins = <ServerPluginSpec>[
     id: ServerPluginId.mobilePush,
     name: 'mobile-push',
     identifier: 'rusty4444/ares#server/mobile-push',
-    ref: aresServerPluginsRef,
+    ref: aresMobilePushPluginRef,
     path: 'server/mobile-push',
   ),
   ServerPluginSpec(
@@ -123,15 +125,67 @@ abstract class ServerPluginHost {
   Future<void> enable(String key);
 }
 
-final class GatewayServerPluginHost implements ServerPluginHost {
-  GatewayServerPluginHost(this._gateway);
+/// Core contracts are not plugins: only the connected runtime can attest them.
+const groupCompletionHandoffFeature = 'kanban_completion_handoff_v1';
+
+enum GroupCompletionSupport { unknown, coreUpdateRequired, supported }
+
+GroupCompletionSupport groupCompletionSupport(Map<String, dynamic> result) {
+  final features = result['features'];
+  if (result['ok'] == false ||
+      result['error'] != null ||
+      result['driver'] is! bool ||
+      features is! List ||
+      features.any((feature) => feature is! String)) {
+    return GroupCompletionSupport.unknown;
+  }
+  return result['driver'] == true &&
+          features.contains(groupCompletionHandoffFeature)
+      ? GroupCompletionSupport.supported
+      : GroupCompletionSupport.coreUpdateRequired;
+}
+
+abstract interface class ServerCoreStatusHost {
+  Future<GroupCompletionSupport> groupCompletion();
+}
+
+abstract interface class ServerPluginAuthority {
+  bool get isCurrent;
+}
+
+final class GatewayServerPluginHost
+    implements ServerPluginHost, ServerCoreStatusHost, ServerPluginAuthority {
+  GatewayServerPluginHost(this._gateway, {this.mayUse});
   final NextGenGateway _gateway;
+  final bool Function()? mayUse;
+
+  @override
+  bool get isCurrent =>
+      _gateway.draftAccountCurrent && (mayUse?.call() ?? true);
+
+  Future<Map<String, dynamic>> _call(
+    String method,
+    Map<String, dynamic> params, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    if (!isCurrent) throw StateError('stale_server_plugin_owner');
+    final result = await _gateway.callGuarded(
+      method,
+      params,
+      timeout: timeout,
+      maySend: () => isCurrent,
+    );
+    if (!isCurrent) throw StateError('stale_server_plugin_owner');
+    return result;
+  }
+
+  @override
+  Future<GroupCompletionSupport> groupCompletion() async =>
+      groupCompletionSupport(await _call('groups.capabilities', const {}));
 
   @override
   Future<Map<String, ServerPluginStatus>> list() async {
-    final result = await _gateway.call('plugins.manage', const {
-      'action': 'list',
-    });
+    final result = await _call('plugins.manage', const {'action': 'list'});
     final rows = result['plugins'];
     return {
       if (rows is List)
@@ -148,7 +202,7 @@ final class GatewayServerPluginHost implements ServerPluginHost {
 
   @override
   Future<void> install(ServerPluginSpec spec) async {
-    final result = await _gateway.call(
+    final result = await _call(
       'plugins.manage',
       spec.installParams,
       timeout: const Duration(minutes: 3),
@@ -158,7 +212,7 @@ final class GatewayServerPluginHost implements ServerPluginHost {
 
   @override
   Future<void> enable(String key) async {
-    final result = await _gateway.call('plugins.manage', {
+    final result = await _call('plugins.manage', {
       'action': 'toggle',
       'key': key,
       'enable': true,

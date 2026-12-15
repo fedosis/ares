@@ -5,7 +5,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -16,12 +15,13 @@ import '../data/nextgen_gateway.dart';
 import '../data/server_plugins.dart';
 import '../nextgen_l10n.dart';
 import '../theme/nextgen_theme.dart';
+import 'host_browser_image_viewer.dart';
 import 'nextgen_scope.dart';
 import 'widgets.dart';
 
 /// Setup guide for a Hermes server without the plugin.
 const hostBrowserGuideUrl =
-    'https://github.com/rusty4444/ares/blob/main/docs/host-browser-view.md';
+    'https://github.com/rusty4444/ares/blob/$aresHostBrowserPluginRef/docs/host-browser-view.md';
 
 /// Where the server downloads the plugin from: this repository, the plugin's
 /// folder, at the one commit this build of Ares was tested with. A moving
@@ -158,6 +158,8 @@ class NgHostBrowserPage extends StatefulWidget {
 class _NgHostBrowserPageState extends State<NgHostBrowserPage>
     with WidgetsBindingObserver {
   HostBrowserSource? _source;
+  Object? _owner;
+  int _inputEpoch = 0;
   int _generation = 0;
 
   HostBrowserStatus? _status;
@@ -165,6 +167,7 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
   String? _selected;
   HostBrowserFrame? _frame;
   String? _frameTab;
+  String? _frameOwner;
   Object? _error;
 
   Timer? _timer;
@@ -189,9 +192,6 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
 
   bool _control = false;
   Future<void> _inputs = Future.value();
-  double _dragPixels = 0;
-  double _wheelPixels = 0;
-  Timer? _wheelFlush;
   final _text = TextEditingController();
   final _address = TextEditingController();
   final _addressFocus = FocusNode();
@@ -205,26 +205,7 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final injected = widget.source;
-    if (_source == null) {
-      if (injected != null) {
-        _source = injected;
-      } else {
-        final generation = _generation;
-        _source = _DashboardHostBrowser(
-          widget.dashboard ?? NgScope.of(context).gateway.dashboard,
-          () {
-            if (!mounted || generation != _generation) throw const _Stale();
-          },
-        );
-      }
-    }
-    _setup ??=
-        widget.setup ??
-        switch (NgScope.maybeOf(context)) {
-          final scope? => _GatewayHostBrowserSetup(scope.gateway),
-          null => null,
-        };
+    _bindOwner();
     // Poll only while this route is the one on screen and its tickers run:
     // a covered or offstage page must not keep asking for pictures.
     final onScreen =
@@ -236,6 +217,58 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
       _timer = null;
     }
     _kick();
+  }
+
+  @override
+  void didUpdateWidget(NgHostBrowserPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _bindOwner();
+    _kick();
+  }
+
+  void _bindOwner() {
+    final owner =
+        widget.source ?? widget.dashboard ?? NgScope.of(context).gateway;
+    if (identical(owner, _owner)) return;
+    _owner = owner;
+    _generation++;
+    _inputEpoch++;
+    _timer?.cancel();
+    _timer = null;
+    _busy = false;
+    _again = false;
+    _status = null;
+    _tabs = const [];
+    _selected = null;
+    _frame = null;
+    _frameTab = null;
+    _frameOwner = null;
+    _error = null;
+    _tabsRead = false;
+    _tabsAge = Duration.zero;
+    _interval = NgHostBrowserPage.fastPoll;
+    _control = false;
+    _inputs = Future.value();
+    _text.clear();
+    _address.clear();
+    _installed = false;
+    _installing = false;
+    _installError = null;
+    final generation = _generation;
+    _source =
+        widget.source ??
+        _DashboardHostBrowser(
+          widget.dashboard ?? NgScope.of(context).gateway.dashboard,
+          () {
+            if (!mounted || generation != _generation) throw const _Stale();
+          },
+        );
+    _setup =
+        widget.setup ??
+        switch (NgScope.maybeOf(context)) {
+          final scope? => _GatewayHostBrowserSetup(scope.gateway),
+          null => null,
+        };
   }
 
   @override
@@ -256,7 +289,6 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
     _generation++;
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
-    _wheelFlush?.cancel();
     _text.dispose();
     _address.dispose();
     _addressFocus.dispose();
@@ -309,6 +341,10 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
     _busy = true;
     _again = false;
     var next = _interval;
+    HostBrowserTab? requestedTab;
+    bool frameCurrent() =>
+        requestedTab == null ||
+        (_tab?.id == requestedTab.id && _tab?.owner == requestedTab.owner);
     try {
       var status = _status;
       if (status == null || !status.ready) {
@@ -343,13 +379,14 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
         next = NgHostBrowserPage.tabsPoll;
         return;
       }
-      final same = _frameTab == tab.id;
+      requestedTab = tab;
+      final same = _frameTab == tab.id && _frameOwner == tab.owner;
       final frame = await source.frame(
         tab,
         etag: same ? _frame?.etag : null,
         width: _frameWidth,
       );
-      if (!current()) return;
+      if (!current() || _tab?.id != tab.id || _tab?.owner != tab.owner) return;
       if (frame == null) {
         // Unchanged: ease off, up to the slow rate.
         final slower = _interval * 1.5;
@@ -361,13 +398,14 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
         setState(() {
           _frame = frame;
           _frameTab = tab.id;
+          _frameOwner = tab.owner;
         });
       }
       next = _interval;
     } on _Stale {
       return;
     } on HostBrowserException catch (e) {
-      if (!current()) return;
+      if (!current() || !frameCurrent()) return;
       if (e.tabGone) {
         // Closed under us: read the list again at once.
         setState(() {
@@ -390,9 +428,9 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
         setState(() => _error = e);
       }
     } catch (e) {
-      if (current()) setState(() => _error = e);
+      if (current() && frameCurrent()) setState(() => _error = e);
     } finally {
-      _busy = false;
+      if (current()) _busy = false;
       if (current() && _polling) {
         final wait = _again ? Duration.zero : next;
         _tabsAge += wait;
@@ -412,6 +450,7 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
 
   void _select(String id) {
     if (id == _selected) return;
+    _inputEpoch++;
     setState(() {
       _selected = id;
       _frame = null;
@@ -428,16 +467,39 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
   void _send(HostBrowserInput input) {
     final tab = _tab;
     final source = _source;
-    if (tab == null || source == null || !_control) return;
+    if (tab == null ||
+        source == null ||
+        !_control ||
+        !_active ||
+        !(_status?.input ?? false)) {
+      return;
+    }
     final generation = _generation;
+    final epoch = _inputEpoch;
+    final frameWidth = _frame?.width;
+    final frameHeight = _frame?.height;
+    final geometrySensitive =
+        input is HostBrowserClick || input is HostBrowserScroll;
+    bool current() =>
+        mounted &&
+        _active &&
+        _control &&
+        (_status?.input ?? false) &&
+        generation == _generation &&
+        epoch == _inputEpoch &&
+        (!geometrySensitive ||
+            (_frame?.width == frameWidth && _frame?.height == frameHeight)) &&
+        identical(source, _source) &&
+        _tab?.id == tab.id &&
+        _tab?.owner == tab.owner;
     _inputs = _inputs.then((_) async {
-      if (!mounted || generation != _generation) return;
+      if (!current()) return;
       try {
         await source.input(tab, input);
       } on _Stale {
         return;
       } on HostBrowserException catch (e) {
-        if (!mounted || generation != _generation) return;
+        if (!mounted || !current()) return;
         ngToast(
           context,
           e.tabGone
@@ -448,10 +510,10 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
         );
         if (e.tabGone) _tabsRead = false;
       } catch (_) {
-        if (!mounted || generation != _generation) return;
+        if (!mounted || !current()) return;
         ngToast(context, ngL.ng_host_browser_input_refused);
       }
-      if (!mounted || generation != _generation) return;
+      if (!current()) return;
       _interval = NgHostBrowserPage.fastPoll;
       if (input is HostBrowserNavigate || input is HostBrowserHistoryMove) {
         _tabsRead = false;
@@ -706,23 +768,28 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
         // steps, so a small resize does not refetch at a new size.
         final wanted = ((box.maxWidth * ratio) / 160).ceil() * 160;
         _frameWidth = wanted.clamp(320, 1600);
-        return ListView(
+        // A small, always-built control surface: keyboard/accessibility focus
+        // must be able to reach controls below the image and dedicated trackpad.
+        return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-          children: [
-            _header(c, tab, status),
-            const SizedBox(height: 10),
-            // With the controls open the picture is shorter, so they are
-            // in reach without scrolling on a phone.
-            _picture(
-              c,
-              tab,
-              math.max(160, box.maxHeight * (_control ? 0.45 : 0.62)),
-            ),
-            if (_control && status.input) ...[
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _header(c, tab, status),
               const SizedBox(height: 10),
-              _controls(c, status),
+              // With the controls open the picture is shorter, so they are
+              // in reach without scrolling on a phone.
+              _picture(
+                c,
+                tab,
+                math.max(160, box.maxHeight * (_control ? 0.45 : 0.62)),
+              ),
+              if (_control && status.input) ...[
+                const SizedBox(height: 10),
+                _controls(c, status),
+              ],
             ],
-          ],
+          ),
         );
       },
     );
@@ -806,7 +873,10 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
                   Switch(
                     key: const ValueKey('host-browser-control'),
                     value: _control,
-                    onChanged: (on) => setState(() => _control = on),
+                    onChanged: (on) {
+                      _inputEpoch++;
+                      setState(() => _control = on);
+                    },
                   ),
                 ],
               ),
@@ -818,7 +888,9 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
   }
 
   Widget _picture(NgColors c, HostBrowserTab tab, double maxHeight) {
-    final frame = _frameTab == tab.id ? _frame : null;
+    final frame = _frameTab == tab.id && _frameOwner == tab.owner
+        ? _frame
+        : null;
     if (frame == null) {
       return SizedBox(
         height: 200,
@@ -831,80 +903,29 @@ class _NgHostBrowserPageState extends State<NgHostBrowserPage>
         ),
       );
     }
-    final aspect = frame.width / frame.height;
-    final image = Image.memory(
-      frame.bytes,
-      key: const ValueKey('host-browser-frame'),
-      gaplessPlayback: true,
-      fit: BoxFit.fill,
-      filterQuality: FilterQuality.medium,
-      semanticLabel: ngL.ng_host_browser_picture_of(_titleOf(tab)),
-      errorBuilder: (_, _, _) => ColoredBox(
-        color: c.surface2,
-        child: Center(child: Icon(Icons.broken_image_outlined, color: c.text3)),
-      ),
-    );
-    Widget picture = image;
-    if (_control) {
-      picture = LayoutBuilder(
-        builder: (context, box) {
-          final scale = frame.height / box.maxHeight;
-          return Listener(
-            onPointerSignal: (signal) {
-              if (signal is! PointerScrollEvent) return;
-              // A wheel sends many small steps: forward them in batches.
-              _wheelPixels += signal.scrollDelta.dy;
-              _wheelFlush ??= Timer(const Duration(milliseconds: 150), () {
-                _wheelFlush = null;
-                final pixels = _wheelPixels;
-                _wheelPixels = 0;
-                if (mounted) _scrollBy(pixels);
-              });
-            },
-            child: GestureDetector(
-              key: const ValueKey('host-browser-touch'),
-              behavior: HitTestBehavior.opaque,
-              onTapUp: (d) => _send(
-                HostBrowserClick(
-                  (d.localPosition.dx / box.maxWidth).clamp(0.0, 1.0),
-                  (d.localPosition.dy / box.maxHeight).clamp(0.0, 1.0),
-                ),
-              ),
-              onVerticalDragStart: (_) => _dragPixels = 0,
-              onVerticalDragUpdate: (d) => _dragPixels += d.delta.dy,
-              onVerticalDragEnd: (_) {
-                // Dragging the page up shows what is below it.
-                final pixels = -_dragPixels * scale;
-                _dragPixels = 0;
-                _scrollBy(pixels);
-              },
-              child: image,
-            ),
-          );
-        },
-      );
-    }
-    return Center(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: AspectRatio(
-          aspectRatio: aspect,
-          child: DecoratedBox(
-            position: DecorationPosition.foreground,
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: _control ? c.accent : c.stroke,
-                width: _control ? 2 : 1,
-              ),
-              borderRadius: BorderRadius.circular(NgRadii.sm),
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(NgRadii.sm),
-              child: picture,
-            ),
-          ),
-        ),
-      ),
+    final generation = _generation;
+    bool current() =>
+        mounted &&
+        _active &&
+        generation == _generation &&
+        _tab?.id == tab.id &&
+        _tab?.owner == tab.owner &&
+        _frameTab == tab.id &&
+        _frameOwner == tab.owner &&
+        _frame?.width == frame.width &&
+        _frame?.height == frame.height;
+    return HostBrowserImageViewer(
+      key: ValueKey((generation, tab.owner, tab.id, frame.width, frame.height)),
+      frame: frame,
+      maxHeight: maxHeight,
+      label: ngL.ng_host_browser_picture_of(_titleOf(tab)),
+      control: _control && (_status?.input ?? false),
+      onClick: (fraction) {
+        if (current()) _send(HostBrowserClick(fraction.dx, fraction.dy));
+      },
+      onScroll: (pixels) {
+        if (current()) _scrollBy(pixels);
+      },
     );
   }
 

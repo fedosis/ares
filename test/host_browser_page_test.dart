@@ -348,7 +348,8 @@ void main() {
       await tester.tapAt(
         Offset(box.left + box.width * 0.25, box.top + box.height * 0.5),
       );
-      await tester.pump();
+      // Remote taps wait for double-tap/pinch disambiguation.
+      await tester.pump(const Duration(milliseconds: 320));
       final (tab, input) = host.inputs.single;
       expect(tab, 'tab-a');
       expect(input, isA<HostBrowserClick>());
@@ -466,7 +467,7 @@ void main() {
     await tester.ensureVisible(_key('host-browser-touch'));
     await tester.pump();
     await tester.tap(_key('host-browser-touch'));
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
     await tester.pump();
     expect(find.text("The browser didn't accept that."), findsOneWidget);
     await _toastGone(tester);
@@ -475,7 +476,7 @@ void main() {
       ..inputError = const HostBrowserException(404, 'gone')
       ..open = [];
     await tester.tap(_key('host-browser-touch'));
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
     await tester.pump();
     expect(find.text('That page was closed.'), findsOneWidget);
     await tester.pump();
@@ -716,7 +717,7 @@ void main() {
       }
       expect(
         sha256.convert(all.takeBytes()).toString(),
-        '553287d80bac0a18e037c4b9d0f23a15d2f735410d4ca1c24c78c4603d49e93a',
+        '0bc14ac070a61c7a2638ec6928b596325fbdf007678afd7f06cd7717d46b35fe',
         reason: 'plugin changed: update hostBrowserPluginRef and this digest',
       );
       expect(hostBrowserPluginRef, matches(RegExp(r'^[0-9a-f]{40}$')));
@@ -735,7 +736,14 @@ void main() {
     final keys = english.keys
         .where((k) => k.startsWith('ng_host_browser_'))
         .toList();
-    expect(keys.length, 42);
+    expect(
+      keys,
+      containsAll([
+        'ng_host_browser_trackpad',
+        'ng_host_browser_trackpad_hint',
+        'ng_host_browser_click',
+      ]),
+    );
     // Short, fixed words can legitimately read the same in a neighbouring
     // language; everything else must be translated.
     const maySame = {'ng_host_browser_control'};

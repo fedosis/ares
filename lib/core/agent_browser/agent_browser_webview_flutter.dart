@@ -233,6 +233,15 @@ class WebViewFlutterAgentEngine implements AgentBrowserEngine {
     } catch (_) {}
   }
 
+  /// `webview_flutter` 4.x renders via native PlatformView (`AndroidView`,
+  /// `UiKitView`, `AppKitView`) and does not expose a region snapshot API;
+  /// `RepaintBoundary.toImage` cannot read native WebView pixels reliably.
+  @override
+  bool get supportsRegionScreenshot => false;
+
+  @override
+  Future<Uint8List?> captureRegionScreenshot(Rect viewportRect) async => null;
+
   @override
   Widget buildView(BuildContext context) {
     return WebViewWidget(

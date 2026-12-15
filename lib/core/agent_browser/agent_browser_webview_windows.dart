@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -238,6 +239,12 @@ class WindowsAgentBrowserEngine implements AgentBrowserEngine {
       }
     }
   }
+
+  @override
+  bool get supportsRegionScreenshot => true;
+
+  @override
+  Future<Uint8List?> captureRegionScreenshot(Rect viewportRect) async => null;
 
   @override
   Widget buildView(BuildContext context) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:hermes_android/core/agent_browser/agent_browser_engine.dart';
@@ -8,12 +9,23 @@ import 'package:hermes_android/core/agent_browser/agent_browser_engine.dart';
 class FakeAgentBrowserEngine implements AgentBrowserEngine {
   FakeAgentBrowserEngine({
     this.jsHandler,
+    this.supportsRegionScreenshot = true,
+    this.captureHandler,
     this.viewKey = const ValueKey('fake-agent-browser-webview'),
   });
 
   /// Custom handler for [runJavaScriptReturningResult]. Receives the raw JS
   /// script string and returns the simulated platform result.
   Future<Object?> Function(String script)? jsHandler;
+
+  @override
+  bool supportsRegionScreenshot;
+
+  /// Optional region screenshot handler for Annotate tests.
+  Future<Uint8List?> Function(Rect viewportRect)? captureHandler;
+
+  final List<Rect> capturedRects = [];
+  Size? lastViewportSize;
 
   final Key viewKey;
   final _nav = StreamController<AgentBrowserNavEvent>.broadcast();
@@ -124,12 +136,29 @@ class FakeAgentBrowserEngine implements AgentBrowserEngine {
   }
 
   @override
+  Future<Uint8List?> captureRegionScreenshot(Rect viewportRect) async {
+    capturedRects.add(viewportRect);
+    final handler = captureHandler;
+    if (handler != null) {
+      return handler(viewportRect);
+    }
+    return null;
+  }
+
+  @override
   Widget buildView(BuildContext context) {
-    return GestureDetector(
-      key: viewKey,
-      behavior: HitTestBehavior.opaque,
-      onTap: () => webViewTapCount++,
-      child: Center(child: Text(activeUrl ?? 'about:blank')),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.hasBoundedWidth && constraints.hasBoundedHeight) {
+          lastViewportSize = constraints.biggest;
+        }
+        return GestureDetector(
+          key: viewKey,
+          behavior: HitTestBehavior.opaque,
+          onTap: () => webViewTapCount++,
+          child: Center(child: Text(activeUrl ?? 'about:blank')),
+        );
+      },
     );
   }
 

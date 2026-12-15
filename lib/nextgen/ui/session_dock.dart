@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/services/chat_kanban_dock.dart';
 import '../../core/widgets/kanban_dock.dart';
+import '../../core/widgets/keyboard_room.dart';
 import '../data/chat_controller.dart';
 import '../data/session_control.dart';
 import '../nextgen_l10n.dart';
@@ -143,6 +144,15 @@ class _NgDockState extends State<NgDock> with KanbanDockAttachment<NgDock> {
       if (agents.isNotEmpty) _subagentSection(c, agents),
       if (todos != null && todos.items.isNotEmpty) _taskSection(c, todos),
       if (kanban != null && cards.isNotEmpty) _kanbanSection(c, kanban, cards),
+      if (kanban?.block case final block? when cards.isEmpty)
+        Padding(
+          key: const ValueKey('ng-dock-kanban-unavailable'),
+          padding: const EdgeInsets.all(10),
+          child: Text(
+            kanbanBlockReason(ngL, block),
+            style: NgType.caption.copyWith(color: c.text3),
+          ),
+        ),
     ];
     // Never more than about half the visible screen, so the transcript stays
     // usable on a small phone at large text; the dock scrolls beyond that.
@@ -1416,9 +1426,10 @@ class _NgControlSheetState extends State<NgControlSheet> {
 /// taken the on-screen keyboard off it. Never use the window height: it does
 /// not shrink when the keyboard opens, and Scaffold also removes the keyboard
 /// from the MediaQuery its body sees, so a share of the window pushed the
-/// composer under the keyboard. The keyboard itself is read from the View,
-/// which Scaffold leaves untouched. With no bounded [available] (a card shown
-/// on its own), the window less the keyboard and status bar is used.
+/// composer under the keyboard. Read through [keyboardHeightOf] so the raw
+/// View fallback respects the per-view resume reconciliation guard. With no
+/// bounded [available] (a card shown on its own), the window less the keyboard
+/// and status bar is used.
 double ngAboveComposerMaxHeight(
   BuildContext context, {
   double available = double.infinity,
@@ -1426,11 +1437,7 @@ double ngAboveComposerMaxHeight(
   double? withKeyboard,
 }) {
   final media = MediaQuery.of(context);
-  final view = View.maybeOf(context);
-  final viewKeyboard = view == null
-      ? 0.0
-      : view.viewInsets.bottom / view.devicePixelRatio;
-  final keyboard = math.max(media.viewInsets.bottom, viewKeyboard);
+  final keyboard = keyboardHeightOf(context);
   final height = available.isFinite
       ? available
       : math.max(0.0, media.size.height - keyboard - media.padding.top);

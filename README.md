@@ -157,20 +157,33 @@ Emulator captures of production-signed **4.0.0-rc.7** (version code 30432). Each
 
 ## Current release
 
-**5.0.5** (base build **5005**) is the target release in preparation for Android, iOS, iPadOS, macOS and Windows. 5.0.5 adds an always-on live context meter near the composer in Classic and NextGen—showing live context-window usage as a percentage with theme-aware colour bands, tap-to-open category breakdown and bounded observational polling—and updates the optional mobile-push server companion (installed separately on your Hermes host) for older supported FastAPI versions and quiet SQLite contention handling. 5.0.4 lets you switch logged-in Hermes server profiles directly in Classic and NextGen via a **Server profile** picker from one connection and login on Dashboard-backed single-login hosts that list profiles, isolating per-profile drafts, pins, projects, unread state and turn recovery while preserving running turns and notification origins. 5.0.3 keeps dictated text when speech recognition ends and offers Continue so you can add more before sending. 5.0.2 keeps unsent text as a draft, including in a new chat. 5.0.1 added a What's new screen after each update and fixed the left-edge back swipe on Android. The 5.0 line adds the parallel workspace, terminals and the Hermes CLI, the gateway fleet, remote profiles, Bots and Kanban, GPT-Live voice, session history and rewind, Model picker settings and native Windows notifications. Linux is planned for a later release.
+**5.3.8** (base build **6055**) is prepared for release (pending CI, signed
+builds and store gates) for every platform. In **5.3.8**:
 
-The stores are the easiest way to install and update. Once `v5.0.5` is published, its GitHub release carries direct downloads (until then, the latest published stable release is [5.0.4](https://github.com/rusty4444/ares/releases/tag/v5.0.4)):
+- An optional quota booster: your Hermes server can use a subscription
+  allowance that is about to reset first, at high effort, then switch back.
+  The Models page shows what it is doing and can pause it.
+- More › Server plugins › Quota booster installs, updates, switches on or
+  removes it over SSH, the same way Server maintenance updates the group-chat
+  Core.
 
-| Download | For | Notes |
-| --- | --- | --- |
-| [ARM64 APK](https://github.com/rusty4444/ares/releases/download/v5.0.5/app-arm64-v8a-release.apk) | Most Android phones and tablets | Version code `50052` |
-| [ARMv7 APK](https://github.com/rusty4444/ares/releases/download/v5.0.5/app-armeabi-v7a-release.apk) | Older 32-bit Android devices | Version code `50051` |
-| [x86_64 APK](https://github.com/rusty4444/ares/releases/download/v5.0.5/app-x86_64-release.apk) | x86_64 Android devices and emulators | Version code `50053` |
-| [Windows installer](https://github.com/rusty4444/ares/releases/download/v5.0.5/Ares-5.0.5-windows-x64-setup.exe) | Windows 10 (1809) or 11, x64 | Installs for the current user, no admin rights. Unsigned, so SmartScreen asks before it runs. Same files as the Store build. |
-| [macOS DMG](https://github.com/rusty4444/ares/releases/download/v5.0.5/Ares-5.0.5-macOS.dmg) | macOS 13.0 or later, Apple silicon | Signed with Developer ID and notarised by Apple. |
-| [iOS IPA](https://github.com/rusty4444/ares/releases/download/v5.0.5/Ares-5.0.5-iOS-unsigned.ipa) | iPhone and iPad, iOS 15.0 or later | Unsigned, for sideloading with AltStore or Sideloadly, which sign it with your own Apple ID. Most people should use the App Store. |
+Windows uses `5.3.8.0` (`ares.iss` `5.3.8`). The Android codes reserved from
+base `6055` (`60551`/`60552`/`60553`, full-runtime ARM64 **60554**, Play phone
+bundle **60559**, Play Automotive bundle `1000006055`) are all strictly above
+`5.3.7` (`6054*`), `5.3.6` (`6053*`) and earlier builds (historical minimum
+`2127` preserved). Do not distribute an unsplit installed code `6055` as an
+upgrade. See [5.3.8 release notes](docs/releases/5.3.8.md).
 
-[Release and checksums](https://github.com/rusty4444/ares/releases/tag/v5.0.5) · [5.0.5 release notes](docs/releases/5.0.5.md) · [Full changelog](CHANGELOG.md)
+Preparation is not publication. Use the stores above or the
+[published releases page](https://github.com/rusty4444/ares/releases) for files
+that actually exist.
+
+The earlier private 5.3.1 recut added the [optional separate Ares-managed server installer](docs/managed-server-installer.md)
+from shared bot setup and Host operations. It uses verified SSH, pinned full source,
+separate install/start consent and authenticated native readbacks. Existing servers,
+provider credentials and history are not migrated or upgraded. V1 is loopback-only,
+with no automatic connection, in-place update, public listener or service registration.
+Server artefacts are published separately from client delivery by the parent.
 
 The Android package `com.hermesagent.hermes_android` and its signing key are unchanged since Hermes Android, so every update installs over the existing app. Do not uninstall or clear app data first.
 
@@ -393,35 +406,37 @@ sanitized implementation and validation record.
 NextGen adapts [Kyllene](https://github.com/Giton22/kyllene) by Giton22 (MIT).
 See [4.0.0 release notes](docs/releases/4.0.0.md).
 
-## What's new in v5.2.4
+## What's new in v5.3.8
 
-- **Questions stay on screen.** A question or approval from an agent now shows
-  when it arrives while Ares is in the background, and no longer disappears
-  when you come back to the app.
-- **Readable options.** Long answer options wrap onto several lines, and Skip
-  and Answer stay in view.
+- **Quota booster:** an optional server plugin that uses subscription
+  allowances about to reset first, at high effort, and then switches back.
+  Watch and pause it on the Models page; install it over SSH from More ›
+  Server plugins.
 
-See [5.2.4 release notes](docs/releases/5.2.4.md).
+See [5.3.8 release notes](docs/releases/5.3.8.md).
 
-## What's new in v5.2.3
+## What's new in v5.3.7
 
-- **Tag an agent with @.** Typing `@` in any chat lists your agents first, with
-  their avatar and live status (working, waiting for you or idle). Tap one to
-  hand it the message.
-- **A taller list.** With the keyboard open, the `@` list shows about five rows
-  instead of two.
+- **Enter sends, every time (Mac and Windows):** text typed into an empty
+  message box now sends on Enter, group chats send on Enter too, and
+  Shift+Enter adds a new line.
+- **"Enter adds a new line" setting:** under Keyboard shortcuts in Settings;
+  with it on, Ctrl+Enter or Cmd+Enter sends.
+- **Send button spacing:** the send button no longer touches the edge of the
+  message box.
 
-See [5.2.3 release notes](docs/releases/5.2.3.md).
+See [5.3.7 release notes](docs/releases/5.3.7.md).
 
-## What's new in v5.2.2
+## What's new in v5.3.6
 
-- **Fallback models per agent.** New agent and Edit profile list each agent's
-  own fallback models, tried in order when its model is unavailable. Add them
-  on the model wheel, reorder or remove them.
-- **Fixes.** The Rooms tab loads rooms again, and the Clone from profile label
-  is no longer hidden in New agent.
+- **Context meter on by default again:** 5.3.5 hid the context meter for
+  everyone after updating; it shows by default again, and hiding it from + →
+  Status is still remembered.
+- **Status chips never cut off by the message box:** with the keyboard open,
+  the status bar shows only whole rows; a row that does not fit hides until
+  there is room.
 
-See [5.2.2 release notes](docs/releases/5.2.2.md).
+See [5.3.6 release notes](docs/releases/5.3.6.md).
 
 ## Features
 
@@ -648,6 +663,29 @@ In the Android app connection dialog:
 - **API Key:** `API_SERVER_KEY`
 
 If using Memory/Cron/Skills/Settings remotely, keep the dashboard reachable on the same Tailscale host at port `9119`.
+
+### Embedded Tailscale (no Android VPN)
+
+Builds that include embedded Tailscale can join your tailnet from inside Ares,
+without the Tailscale app or an Android VPN (#409). Only the saved Hermes host
+and port for that connection go through the in-app node; other apps, external
+links, browser sign-in, WebRTC and radio are not routed.
+
+1. Save the connection first (host and port as above).
+2. Open **Settings → Connections**. The **Embedded Tailscale** card appears
+   only in builds that include it, or when a connection already has it on.
+3. Turn on **Use embedded Tailscale for this connection** and paste a Tailscale
+   auth key (`tskey-…`). The key is needed for the first registration and is
+   cleared after it succeeds.
+4. Optional: set a **Control URL** for Headscale, a **Tailnet hostname**, or
+   make the node **Ephemeral** so it is removed after it goes offline.
+
+Use a tagged, reusable auth key restricted to this device, and make your
+tailnet ACL allow this node to reach only the Hermes host and port.
+**Forget node** logs the node out, disables the option and erases the saved
+key. Builds without embedded Tailscale leave the connection unchanged; use the
+Tailscale app steps above instead. Build details are in
+[`native/tailscale/README.md`](native/tailscale/README.md).
 
 ## Connect over HTTPS
 

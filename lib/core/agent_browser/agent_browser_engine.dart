@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 
 /// Lifecycle and navigation notifications emitted by an [AgentBrowserEngine].
@@ -56,6 +58,18 @@ abstract class AgentBrowserEngine {
   Future<void> clearBrowsingData();
 
   Stream<AgentBrowserNavEvent> get onNavigation;
+
+  /// Whether this platform WebView engine can capture a cropped PNG screenshot
+  /// of a viewport region (true for Texture-backed engines such as
+  /// `webview_windows`, false for PlatformView engines such as
+  /// `webview_flutter` where Flutter's compositor cannot read native pixels).
+  bool get supportsRegionScreenshot => false;
+
+  /// Optional engine-owned region screenshot capture (used by fakes or native
+  /// snapshot implementations). When this returns null and
+  /// [supportsRegionScreenshot] is true, the pane captures its
+  /// `RepaintBoundary` wrapping [buildView].
+  Future<Uint8List?> captureRegionScreenshot(Rect viewportRect) async => null;
 
   /// Builds the live platform WebView widget (or a test placeholder).
   Widget buildView(BuildContext context);

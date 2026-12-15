@@ -1,4 +1,5 @@
 // "What's new" after an update: which releases are shown, once, and to whom.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -18,6 +19,12 @@ Future<SharedPreferences> _prefs(Map<String, Object> initial) async {
 List<String> _versions(List<ReleaseNote> notes) => [
   for (final n in notes) n.version,
 ];
+
+/// 5.3.7 changed computers only, so its notes show there and nowhere else.
+bool _desktop(TargetPlatform platform) =>
+    platform == TargetPlatform.macOS ||
+    platform == TargetPlatform.windows ||
+    platform == TargetPlatform.linux;
 
 Widget _app(SharedPreferences prefs, {Locale? locale}) => MaterialApp(
   locale: locale,
@@ -49,6 +56,727 @@ void main() {
     }
   });
 
+  test(
+    '5.3.0 cumulative notes and native Tailscale platform boundary',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.2.4',
+      });
+      final en = lookupAppLocalizations(const Locale('en'));
+      for (final platform in TargetPlatform.values) {
+        final pending = pendingReleaseNotes(prefs, platform: platform);
+        expect(_versions(pending), [
+          '5.3.8',
+          if (_desktop(platform)) '5.3.7',
+          '5.3.6',
+          '5.3.5',
+          '5.3.4',
+          '5.3.3',
+          '5.3.2',
+          '5.3.1',
+          '5.3.0',
+        ]);
+        final texts = [
+          for (final item
+              in pending.singleWhere((n) => n.version == '5.3.0').items)
+            item.text(en),
+        ];
+        expect(
+          texts,
+          containsAll([
+            en.whats_new_530_rooms,
+            en.whats_new_530_browser,
+            en.whats_new_530_discover,
+            en.whats_new_530_workspace,
+            en.whats_new_530_voice,
+            en.whats_new_530_models,
+          ]),
+        );
+        expect(
+          texts.contains(en.whats_new_530_tailnet),
+          platform == TargetPlatform.android,
+        );
+      }
+    },
+  );
+
+  test(
+    '5.3.1 notes distinguish legacy local turns and opt-in shared features in every locale',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.3.0',
+      });
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l = lookupAppLocalizations(locale);
+        for (final platform in TargetPlatform.values) {
+          final pending = pendingReleaseNotes(prefs, platform: platform);
+          expect(_versions(pending), [
+            '5.3.8',
+            if (_desktop(platform)) '5.3.7',
+            '5.3.6',
+            '5.3.5',
+            '5.3.4',
+            '5.3.3',
+            '5.3.2',
+            '5.3.1',
+          ]);
+          final note531 = pending.singleWhere((n) => n.version == '5.3.1');
+          final texts = note531.items.map((item) => item.text(l)).toList();
+          expect(texts.take(3), [
+            l.whats_new_531_managed_server,
+            l.whats_new_531_inline_bots,
+            l.whats_new_531_bot_limits,
+          ]);
+          expect(
+            texts,
+            containsAll([
+              l.whats_new_531_shared_context,
+              l.whats_new_531_group_feedback,
+              l.whats_new_531_discover_feedback,
+              l.whats_new_531_html_files,
+              l.whats_new_531_group_completion,
+              l.whats_new_531_browser_precision,
+              l.whats_new_530_rooms,
+              l.whats_new_530_browser,
+              l.whats_new_530_discover,
+              l.whats_new_530_workspace,
+              l.whats_new_530_voice,
+              l.whats_new_530_models,
+            ]),
+          );
+          expect(
+            texts.contains(l.whats_new_530_tailnet),
+            platform == TargetPlatform.android,
+          );
+        }
+      }
+      final en = lookupAppLocalizations(const Locale('en'));
+      expect(en.whats_new_531_inline_bots, contains('own model'));
+      expect(en.whats_new_531_inline_bots, contains('normal usage'));
+      expect(
+        en.whats_new_531_inline_bots,
+        contains('main model still responds'),
+      );
+      expect(en.whats_new_531_bot_limits, contains('Legacy local-only'));
+      expect(en.whats_new_531_bot_limits, contains('only on this device'));
+      expect(en.whats_new_531_bot_limits, contains('exports'));
+      expect(
+        en.whats_new_531_shared_context,
+        contains('compatible published server'),
+      );
+      expect(en.whats_new_531_shared_context, contains('consent'));
+      expect(en.whats_new_531_shared_context, contains('Extra model usage'));
+      expect(
+        en.whats_new_531_shared_context,
+        contains('PDF, Office, audio and video are refused'),
+      );
+      expect(
+        en.whats_new_531_group_feedback,
+        contains('not project completion'),
+      );
+      expect(en.whats_new_531_discover_feedback, contains('install/update'));
+    },
+  );
+
+  test(
+    '5.3.2 notes show after 5.3.1 in every locale with source-ordered ARB entries',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.3.1',
+      });
+      final en = lookupAppLocalizations(const Locale('en'));
+      final forbidden = RegExp(
+        r'\b(android|ios|iphone|ipad|macos|mac|windows|linux|google play|play store|app store|microsoft store|f-droid|fdroid|github|apple|google|microsoft)\b',
+        caseSensitive: false,
+      );
+      expect(en.whats_new_532_kanban_bar, contains('Kanban'));
+      expect(en.whats_new_532_kanban_bar, contains('verified worker'));
+      expect(en.whats_new_532_kanban_bar, contains('compatible gateway'));
+      expect(en.whats_new_532_group_activity, contains('all working agents'));
+      expect(en.whats_new_532_group_activity, contains('navigation'));
+
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l = lookupAppLocalizations(locale);
+        for (final platform in TargetPlatform.values) {
+          final pending = pendingReleaseNotes(prefs, platform: platform);
+          expect(_versions(pending), [
+            '5.3.8',
+            if (_desktop(platform)) '5.3.7',
+            '5.3.6',
+            '5.3.5',
+            '5.3.4',
+            '5.3.3',
+            '5.3.2',
+          ], reason: '$locale / $platform');
+          final note532 = pending.singleWhere((n) => n.version == '5.3.2');
+          final texts = note532.items.map((item) => item.text(l)).toList();
+          expect(texts, [
+            l.whats_new_532_kanban_bar,
+            l.whats_new_532_group_activity,
+          ]);
+          for (final text in texts) {
+            expect(text.trim(), isNotEmpty, reason: '$locale');
+            expect(forbidden.hasMatch(text), isFalse, reason: '$locale: $text');
+          }
+        }
+        if (locale.languageCode != 'en') {
+          expect(
+            l.whats_new_532_kanban_bar,
+            isNot(en.whats_new_532_kanban_bar),
+            reason: '$locale must translate whats_new_532_kanban_bar',
+          );
+          expect(
+            l.whats_new_532_group_activity,
+            isNot(en.whats_new_532_group_activity),
+            reason: '$locale must translate whats_new_532_group_activity',
+          );
+        }
+      }
+
+      // Every shipped ARB file explicitly carries both keys in English order.
+      final arbs = Directory('lib/l10n')
+          .listSync()
+          .whereType<File>()
+          .where((f) => RegExp(r'app_[\w]+\.arb$').hasMatch(f.path))
+          .toList();
+      expect(arbs, hasLength(15));
+      final enKeys =
+          (jsonDecode(File('lib/l10n/app_en.arb').readAsStringSync())
+                  as Map<String, dynamic>)
+              .keys
+              .where((k) => !k.startsWith('@'))
+              .toList();
+      expect(
+        enKeys,
+        containsAllInOrder([
+          'whats_new_532_kanban_bar',
+          'whats_new_532_group_activity',
+        ]),
+      );
+      for (final arb in arbs) {
+        final data = jsonDecode(arb.readAsStringSync()) as Map<String, dynamic>;
+        final keys = data.keys.where((k) => !k.startsWith('@')).toList();
+        expect(keys, enKeys, reason: '${arb.path} key order');
+      }
+    },
+  );
+
+  test(
+    '5.3.3 notes show after 5.3.2 in every locale and preserve maintenance_ux + prior keys',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.3.2',
+      });
+      final en = lookupAppLocalizations(const Locale('en'));
+      final forbidden = RegExp(
+        r'\b(android|ios|iphone|ipad|macos|mac|windows|linux|google play|play store|app store|microsoft store|f-droid|fdroid|github|apple|google|microsoft)\b',
+        caseSensitive: false,
+      );
+      expect(
+        en.whats_new_533_guided_maintenance,
+        contains('real step progress'),
+      );
+      expect(
+        en.whats_new_533_guided_maintenance,
+        contains('error explanations'),
+      );
+      expect(en.whats_new_533_guided_maintenance, contains('safe next action'));
+      expect(en.whats_new_533_group_labels_files, contains('author labels'));
+      expect(en.whats_new_533_group_labels_files, contains('cards'));
+      expect(en.whats_new_533_group_labels_files, contains('Save and Share'));
+      expect(en.whats_new_533_group_labels_files, isNot(contains('256')));
+
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l = lookupAppLocalizations(locale);
+        for (final platform in TargetPlatform.values) {
+          final pending = pendingReleaseNotes(prefs, platform: platform);
+          expect(_versions(pending), [
+            '5.3.8',
+            if (_desktop(platform)) '5.3.7',
+            '5.3.6',
+            '5.3.5',
+            '5.3.4',
+            '5.3.3',
+          ], reason: '$locale / $platform');
+          final note533 = pending.singleWhere((n) => n.version == '5.3.3');
+          final texts = note533.items.map((item) => item.text(l)).toList();
+          expect(texts, [
+            l.whats_new_533_guided_maintenance,
+            l.whats_new_533_group_labels_files,
+          ]);
+          for (final text in texts) {
+            expect(text.trim(), isNotEmpty, reason: '$locale');
+            expect(forbidden.hasMatch(text), isFalse, reason: '$locale: $text');
+            expect(text, isNot(contains('256')), reason: '$locale: $text');
+          }
+        }
+        if (locale.languageCode != 'en') {
+          expect(
+            l.whats_new_533_guided_maintenance,
+            isNot(en.whats_new_533_guided_maintenance),
+            reason: '$locale must translate whats_new_533_guided_maintenance',
+          );
+          expect(
+            l.whats_new_533_group_labels_files,
+            isNot(en.whats_new_533_group_labels_files),
+            reason: '$locale must translate whats_new_533_group_labels_files',
+          );
+        }
+      }
+
+      // Every shipped ARB file carries both 5.3.3 keys in English order while
+      // preserving all 140 maintenance_ux keys (128 + 12 added in 5.3.6) and prior 5.3.2/5.3.1 keys.
+      final arbs = Directory('lib/l10n')
+          .listSync()
+          .whereType<File>()
+          .where((f) => RegExp(r'app_[\w]+\.arb$').hasMatch(f.path))
+          .toList();
+      expect(arbs, hasLength(15));
+      final enKeys =
+          (jsonDecode(File('lib/l10n/app_en.arb').readAsStringSync())
+                  as Map<String, dynamic>)
+              .keys
+              .where((k) => !k.startsWith('@'))
+              .toList();
+      expect(enKeys.where((k) => k.startsWith('maintenance_ux_')).length, 140);
+      expect(
+        enKeys,
+        containsAllInOrder([
+          'whats_new_532_kanban_bar',
+          'whats_new_532_group_activity',
+          'whats_new_533_guided_maintenance',
+          'whats_new_533_group_labels_files',
+        ]),
+      );
+      for (final arb in arbs) {
+        final data = jsonDecode(arb.readAsStringSync()) as Map<String, dynamic>;
+        final keys = data.keys.where((k) => !k.startsWith('@')).toList();
+        expect(keys, enKeys, reason: '${arb.path} key order');
+      }
+    },
+  );
+
+  test(
+    '5.3.4 notes show after 5.3.3 in every locale and preserve maintenance_ux + prior keys',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.3.3',
+      });
+      final en = lookupAppLocalizations(const Locale('en'));
+      final forbidden = RegExp(
+        r'\b(android|ios|iphone|ipad|macos|mac|windows|linux|google play|play store|app store|microsoft store|f-droid|fdroid|github|apple|google|microsoft)\b',
+        caseSensitive: false,
+      );
+      expect(
+        en.whats_new_534_free_models_deadline,
+        contains('Free-model background checks'),
+      );
+      expect(en.whats_new_534_free_models_deadline, contains('time budget'));
+      expect(en.whats_new_534_free_models_deadline, contains('bot requests'));
+      expect(en.whats_new_534_free_models_deadline, isNot(contains('256')));
+      expect(
+        en.whats_new_534_video_cleanup,
+        'Video previews clean up their temporary files safely.',
+      );
+      expect(en.whats_new_534_video_cleanup, isNot(contains('256')));
+
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l = lookupAppLocalizations(locale);
+        for (final platform in TargetPlatform.values) {
+          final pending = pendingReleaseNotes(prefs, platform: platform);
+          expect(_versions(pending), [
+            '5.3.8',
+            if (_desktop(platform)) '5.3.7',
+            '5.3.6',
+            '5.3.5',
+            '5.3.4',
+          ], reason: '$locale / $platform');
+          final note534 = pending.singleWhere((n) => n.version == '5.3.4');
+          final texts = note534.items.map((item) => item.text(l)).toList();
+          expect(texts, [
+            l.whats_new_534_free_models_deadline,
+            l.whats_new_534_video_cleanup,
+          ]);
+          for (final text in texts) {
+            expect(text.trim(), isNotEmpty, reason: '$locale');
+            expect(forbidden.hasMatch(text), isFalse, reason: '$locale: $text');
+            expect(text, isNot(contains('256')), reason: '$locale: $text');
+          }
+        }
+        if (locale.languageCode != 'en') {
+          expect(
+            l.whats_new_534_free_models_deadline,
+            isNot(en.whats_new_534_free_models_deadline),
+            reason: '$locale must translate whats_new_534_free_models_deadline',
+          );
+          expect(
+            l.whats_new_534_video_cleanup,
+            isNot(en.whats_new_534_video_cleanup),
+            reason: '$locale must translate whats_new_534_video_cleanup',
+          );
+        }
+      }
+
+      // Every shipped ARB file carries both 5.3.4 keys in English order while
+      // preserving all 140 maintenance_ux keys (128 + 12 added in 5.3.6) and prior 5.3.3/5.3.2/5.3.1 keys.
+      final arbs = Directory('lib/l10n')
+          .listSync()
+          .whereType<File>()
+          .where((f) => RegExp(r'app_[\w]+\.arb$').hasMatch(f.path))
+          .toList();
+      expect(arbs, hasLength(15));
+      final enKeys =
+          (jsonDecode(File('lib/l10n/app_en.arb').readAsStringSync())
+                  as Map<String, dynamic>)
+              .keys
+              .where((k) => !k.startsWith('@'))
+              .toList();
+      expect(enKeys.where((k) => k.startsWith('maintenance_ux_')).length, 140);
+      expect(
+        enKeys,
+        containsAllInOrder([
+          'whats_new_532_kanban_bar',
+          'whats_new_532_group_activity',
+          'whats_new_533_guided_maintenance',
+          'whats_new_533_group_labels_files',
+          'whats_new_534_free_models_deadline',
+          'whats_new_534_video_cleanup',
+        ]),
+      );
+      for (final arb in arbs) {
+        final data = jsonDecode(arb.readAsStringSync()) as Map<String, dynamic>;
+        final keys = data.keys.where((k) => !k.startsWith('@')).toList();
+        expect(keys, enKeys, reason: '${arb.path} key order');
+      }
+    },
+  );
+
+  test(
+    '5.3.5 notes show after 5.3.4 (with 5.3.6 first) in every locale and preserve maintenance_ux + prior keys',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.3.4',
+      });
+      final en = lookupAppLocalizations(const Locale('en'));
+      final forbidden = RegExp(
+        r'\b(android|ios|iphone|ipad|macos|mac|windows|linux|google play|play store|app store|microsoft store|f-droid|fdroid|github|apple|google|microsoft)\b',
+        caseSensitive: false,
+      );
+      expect(en.whats_new_535_gateway_html_preview, contains('HTML files'));
+      expect(
+        en.whats_new_535_gateway_html_preview,
+        contains('sandboxed preview'),
+      );
+      expect(en.whats_new_535_status_bar_collapse, contains('context usage'));
+      expect(en.whats_new_535_status_bar_collapse, contains('status bar'));
+      expect(
+        en.whats_new_535_custom_headers_auth,
+        contains('Custom request headers'),
+      );
+      expect(en.whats_new_535_custom_headers_auth, contains('sign-in'));
+
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l = lookupAppLocalizations(locale);
+        for (final platform in TargetPlatform.values) {
+          final pending = pendingReleaseNotes(prefs, platform: platform);
+          expect(_versions(pending), [
+            '5.3.8',
+            if (_desktop(platform)) '5.3.7',
+            '5.3.6',
+            '5.3.5',
+          ], reason: '$locale / $platform');
+          final note535 = pending.singleWhere((n) => n.version == '5.3.5');
+          final texts = note535.items.map((item) => item.text(l)).toList();
+          expect(texts, [
+            l.whats_new_535_gateway_html_preview,
+            l.whats_new_535_status_bar_collapse,
+            l.whats_new_535_custom_headers_auth,
+          ]);
+          for (final text in texts) {
+            expect(text.trim(), isNotEmpty, reason: '$locale');
+            expect(forbidden.hasMatch(text), isFalse, reason: '$locale: $text');
+            expect(text, isNot(contains('256')), reason: '$locale: $text');
+          }
+        }
+        if (locale.languageCode != 'en') {
+          expect(
+            l.whats_new_535_gateway_html_preview,
+            isNot(en.whats_new_535_gateway_html_preview),
+            reason: '$locale must translate whats_new_535_gateway_html_preview',
+          );
+          expect(
+            l.whats_new_535_status_bar_collapse,
+            isNot(en.whats_new_535_status_bar_collapse),
+            reason: '$locale must translate whats_new_535_status_bar_collapse',
+          );
+          expect(
+            l.whats_new_535_custom_headers_auth,
+            isNot(en.whats_new_535_custom_headers_auth),
+            reason: '$locale must translate whats_new_535_custom_headers_auth',
+          );
+        }
+      }
+
+      final arbs = Directory('lib/l10n')
+          .listSync()
+          .whereType<File>()
+          .where((f) => RegExp(r'app_[\w]+\.arb$').hasMatch(f.path))
+          .toList();
+      expect(arbs, hasLength(15));
+      final enKeys =
+          (jsonDecode(File('lib/l10n/app_en.arb').readAsStringSync())
+                  as Map<String, dynamic>)
+              .keys
+              .where((k) => !k.startsWith('@'))
+              .toList();
+      expect(enKeys.where((k) => k.startsWith('maintenance_ux_')).length, 140);
+      expect(
+        enKeys,
+        containsAllInOrder([
+          'whats_new_534_free_models_deadline',
+          'whats_new_534_video_cleanup',
+          'whats_new_535_gateway_html_preview',
+          'whats_new_535_status_bar_collapse',
+          'whats_new_535_custom_headers_auth',
+        ]),
+      );
+      for (final arb in arbs) {
+        final data = jsonDecode(arb.readAsStringSync()) as Map<String, dynamic>;
+        final keys = data.keys.where((k) => !k.startsWith('@')).toList();
+        expect(keys, enKeys, reason: '${arb.path} key order');
+      }
+    },
+  );
+
+  test(
+    '5.3.6 notes show after 5.3.5 in every locale and preserve maintenance_ux + prior keys',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.3.5',
+      });
+      final en = lookupAppLocalizations(const Locale('en'));
+      final forbidden = RegExp(
+        r'\b(android|ios|iphone|ipad|macos|mac|windows|linux|google play|play store|app store|microsoft store|f-droid|fdroid|github|apple|google|microsoft)\b',
+        caseSensitive: false,
+      );
+      expect(en.whats_new_536_context_meter_default, contains('context meter'));
+      expect(en.whats_new_536_context_meter_default, contains('by default'));
+      expect(en.whats_new_536_context_meter_default, contains('Status'));
+      expect(en.whats_new_536_status_chips_keyboard, contains('Status chips'));
+      expect(en.whats_new_536_status_chips_keyboard, contains('keyboard'));
+      expect(en.whats_new_536_status_chips_keyboard, contains('cut off'));
+      expect(en.whats_new_536_server_update_ssh, contains('fingerprint'));
+      expect(en.whats_new_536_server_update_ssh, contains('context meter'));
+
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l = lookupAppLocalizations(locale);
+        for (final platform in TargetPlatform.values) {
+          final pending = pendingReleaseNotes(prefs, platform: platform);
+          expect(_versions(pending), [
+            '5.3.8',
+            if (_desktop(platform)) '5.3.7',
+            '5.3.6',
+          ], reason: '$locale / $platform');
+          final note536 = pending.singleWhere((n) => n.version == '5.3.6');
+          final texts = note536.items.map((item) => item.text(l)).toList();
+          expect(texts, [
+            l.whats_new_536_context_meter_default,
+            l.whats_new_536_status_chips_keyboard,
+            l.whats_new_536_server_update_ssh,
+          ]);
+          for (final text in texts) {
+            expect(text.trim(), isNotEmpty, reason: '$locale');
+            expect(forbidden.hasMatch(text), isFalse, reason: '$locale: $text');
+            expect(text, isNot(contains('256')), reason: '$locale: $text');
+          }
+        }
+        if (locale.languageCode != 'en') {
+          expect(
+            l.whats_new_536_context_meter_default,
+            isNot(en.whats_new_536_context_meter_default),
+            reason:
+                '$locale must translate whats_new_536_context_meter_default',
+          );
+          expect(
+            l.whats_new_536_status_chips_keyboard,
+            isNot(en.whats_new_536_status_chips_keyboard),
+            reason:
+                '$locale must translate whats_new_536_status_chips_keyboard',
+          );
+        }
+      }
+
+      final arbs = Directory('lib/l10n')
+          .listSync()
+          .whereType<File>()
+          .where((f) => RegExp(r'app_[\w]+\.arb$').hasMatch(f.path))
+          .toList();
+      expect(arbs, hasLength(15));
+      final enKeys =
+          (jsonDecode(File('lib/l10n/app_en.arb').readAsStringSync())
+                  as Map<String, dynamic>)
+              .keys
+              .where((k) => !k.startsWith('@'))
+              .toList();
+      expect(enKeys.where((k) => k.startsWith('maintenance_ux_')).length, 140);
+      expect(
+        enKeys,
+        containsAllInOrder([
+          'whats_new_535_gateway_html_preview',
+          'whats_new_535_status_bar_collapse',
+          'whats_new_535_custom_headers_auth',
+          'whats_new_536_context_meter_default',
+          'whats_new_536_status_chips_keyboard',
+        ]),
+      );
+      for (final arb in arbs) {
+        final data = jsonDecode(arb.readAsStringSync()) as Map<String, dynamic>;
+        final keys = data.keys.where((k) => !k.startsWith('@')).toList();
+        expect(keys, enKeys, reason: '${arb.path} key order');
+      }
+    },
+  );
+
+  test(
+    '5.3.7 notes show after 5.3.6 on computers only, in every locale',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.3.6',
+      });
+      final en = lookupAppLocalizations(const Locale('en'));
+      final forbidden = RegExp(
+        r'\b(android|ios|iphone|ipad|macos|mac|windows|linux|google play|play store|app store|microsoft store|f-droid|fdroid|github|apple|google|microsoft)\b',
+        caseSensitive: false,
+      );
+      expect(en.whats_new_537_enter_sends, contains('Enter'));
+      expect(en.whats_new_537_enter_sends, contains('Shift+Enter'));
+      expect(en.whats_new_537_enter_sends, contains('group chats'));
+      expect(en.whats_new_537_enter_sends, contains('Keyboard shortcuts'));
+      expect(en.whats_new_537_send_button_spacing, contains('send button'));
+
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l = lookupAppLocalizations(locale);
+        for (final platform in TargetPlatform.values) {
+          final pending = pendingReleaseNotes(
+            prefs,
+            platform: platform,
+          ).where((note) => note.version == '5.3.7').toList();
+          if (!_desktop(platform)) {
+            expect(pending, isEmpty, reason: '$locale / $platform');
+            continue;
+          }
+          expect(_versions(pending), ['5.3.7'], reason: '$locale / $platform');
+          final texts = pending.single.items
+              .map((item) => item.text(l))
+              .toList();
+          expect(texts, [
+            l.whats_new_537_enter_sends,
+            l.whats_new_537_send_button_spacing,
+          ]);
+          for (final text in texts) {
+            expect(text.trim(), isNotEmpty, reason: '$locale');
+            expect(forbidden.hasMatch(text), isFalse, reason: '$locale: $text');
+          }
+        }
+        if (locale.languageCode != 'en') {
+          expect(
+            l.whats_new_537_enter_sends,
+            isNot(en.whats_new_537_enter_sends),
+            reason: '$locale must translate whats_new_537_enter_sends',
+          );
+          expect(
+            l.whats_new_537_send_button_spacing,
+            isNot(en.whats_new_537_send_button_spacing),
+            reason: '$locale must translate whats_new_537_send_button_spacing',
+          );
+        }
+      }
+
+      final enKeys =
+          (jsonDecode(File('lib/l10n/app_en.arb').readAsStringSync())
+                  as Map<String, dynamic>)
+              .keys
+              .where((k) => !k.startsWith('@'))
+              .toList();
+      expect(
+        enKeys,
+        containsAllInOrder([
+          'whats_new_536_server_update_ssh',
+          'whats_new_537_enter_sends',
+          'whats_new_537_send_button_spacing',
+        ]),
+      );
+      for (final arb
+          in Directory('lib/l10n').listSync().whereType<File>().where(
+            (f) => RegExp(r'app_[\w]+\.arb$').hasMatch(f.path),
+          )) {
+        final data = jsonDecode(arb.readAsStringSync()) as Map<String, dynamic>;
+        final keys = data.keys.where((k) => !k.startsWith('@')).toList();
+        expect(keys, enKeys, reason: '${arb.path} key order');
+      }
+    },
+  );
+
+  test(
+    '5.3.8 notes show after 5.3.7 on every platform, in every locale',
+    () async {
+      final prefs = await _prefs({
+        ..._upgraded,
+        whatsNewSeenVersionKey: '5.3.7',
+      });
+      final en = lookupAppLocalizations(const Locale('en'));
+      final forbidden = RegExp(
+        r'\b(android|ios|iphone|ipad|macos|mac|windows|linux|google play|play store|app store|microsoft store|f-droid|fdroid|github|apple|google|microsoft)\b',
+        caseSensitive: false,
+      );
+      expect(en.whats_new_538_quota_booster, contains('Quota booster'));
+      expect(en.whats_new_538_quota_booster, contains('Server plugins'));
+      expect(en.whats_new_538_quota_booster, contains('Models page'));
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l = lookupAppLocalizations(locale);
+        for (final platform in TargetPlatform.values) {
+          final pending = pendingReleaseNotes(prefs, platform: platform);
+          expect(_versions(pending), ['5.3.8'], reason: '$locale / $platform');
+          final texts = pending.single.items
+              .map((item) => item.text(l))
+              .toList();
+          expect(texts, [l.whats_new_538_quota_booster]);
+          expect(texts.single.trim(), isNotEmpty, reason: '$locale');
+          expect(forbidden.hasMatch(texts.single), isFalse, reason: '$locale');
+        }
+        if (locale.languageCode != 'en') {
+          expect(
+            l.whats_new_538_quota_booster,
+            isNot(en.whats_new_538_quota_booster),
+            reason: '$locale must translate whats_new_538_quota_booster',
+          );
+        }
+      }
+      final enKeys =
+          (jsonDecode(File('lib/l10n/app_en.arb').readAsStringSync())
+                  as Map<String, dynamic>)
+              .keys
+              .where((k) => !k.startsWith('@'))
+              .toList();
+      expect(
+        enKeys,
+        containsAllInOrder([
+          'whats_new_537_enter_sends',
+          'whats_new_537_send_button_spacing',
+          'whats_new_538_quota_booster',
+        ]),
+      );
+    },
+  );
+
   test('version comparison is numeric', () {
     expect(compareReleaseVersions('5.0.10', '5.0.9'), greaterThan(0));
     expect(compareReleaseVersions('5.0.1', '5.0.1'), 0);
@@ -65,7 +793,11 @@ void main() {
       await _prefs(_upgraded),
       platform: TargetPlatform.android,
     );
-    expect(_versions(pending), _versions(releaseNotes));
+    // Every entry except 5.3.7, whose items are for computers only.
+    expect(_versions(pending), [
+      for (final version in _versions(releaseNotes))
+        if (version != '5.3.7') version,
+    ]);
     expect(_versions(pending), containsAllInOrder(['5.0.1', '5.0.0']));
   });
 
@@ -77,6 +809,14 @@ void main() {
     expect(
       _versions(pendingReleaseNotes(seen500, platform: TargetPlatform.android)),
       [
+        '5.3.8',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
         '5.2.4',
         '5.2.3',
         '5.2.2',
@@ -100,6 +840,14 @@ void main() {
     expect(
       _versions(pendingReleaseNotes(seen501, platform: TargetPlatform.android)),
       [
+        '5.3.8',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
         '5.2.4',
         '5.2.3',
         '5.2.2',
@@ -122,6 +870,14 @@ void main() {
     expect(
       _versions(pendingReleaseNotes(seen502, platform: TargetPlatform.android)),
       [
+        '5.3.8',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
         '5.2.4',
         '5.2.3',
         '5.2.2',
@@ -143,6 +899,14 @@ void main() {
     expect(
       _versions(pendingReleaseNotes(seen503, platform: TargetPlatform.android)),
       [
+        '5.3.8',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
         '5.2.4',
         '5.2.3',
         '5.2.2',
@@ -163,6 +927,14 @@ void main() {
     expect(
       _versions(pendingReleaseNotes(seen504, platform: TargetPlatform.android)),
       [
+        '5.3.8',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
         '5.2.4',
         '5.2.3',
         '5.2.2',
@@ -201,6 +973,14 @@ void main() {
           _versions(pending),
           platform == TargetPlatform.android
               ? [
+                  '5.3.8',
+                  '5.3.6',
+                  '5.3.5',
+                  '5.3.4',
+                  '5.3.3',
+                  '5.3.2',
+                  '5.3.1',
+                  '5.3.0',
                   '5.2.4',
                   '5.2.3',
                   '5.2.2',
@@ -212,6 +992,15 @@ void main() {
                   '5.0.6',
                 ]
               : [
+                  '5.3.8',
+                  if (_desktop(platform)) '5.3.7',
+                  '5.3.6',
+                  '5.3.5',
+                  '5.3.4',
+                  '5.3.3',
+                  '5.3.2',
+                  '5.3.1',
+                  '5.3.0',
                   '5.2.4',
                   '5.2.3',
                   '5.2.2',
@@ -347,9 +1136,24 @@ void main() {
     final en = lookupAppLocalizations(const Locale('en'));
     for (final platform in TargetPlatform.values) {
       final pending = pendingReleaseNotes(prefs, platform: platform);
-      expect(_versions(pending), ['5.2.4'], reason: '$platform');
+      expect(_versions(pending), [
+        '5.3.8',
+        if (_desktop(platform)) '5.3.7',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
+        '5.2.4',
+      ], reason: '$platform');
       expect(
-        [for (final item in pending.single.items) item.text(en)],
+        [
+          for (final item
+              in pending.singleWhere((n) => n.version == '5.2.4').items)
+            item.text(en),
+        ],
         [en.whats_new_524_questions],
       );
     }
@@ -359,7 +1163,19 @@ void main() {
     final en = lookupAppLocalizations(const Locale('en'));
     for (final platform in TargetPlatform.values) {
       final pending = pendingReleaseNotes(prefs, platform: platform);
-      expect(_versions(pending), ['5.2.4', '5.2.3'], reason: '$platform');
+      expect(_versions(pending), [
+        '5.3.8',
+        if (_desktop(platform)) '5.3.7',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
+        '5.2.4',
+        '5.2.3',
+      ], reason: '$platform');
       expect(
         [
           for (final item
@@ -376,6 +1192,15 @@ void main() {
     for (final platform in TargetPlatform.values) {
       final pending = pendingReleaseNotes(prefs, platform: platform);
       expect(_versions(pending), [
+        '5.3.8',
+        if (_desktop(platform)) '5.3.7',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
         '5.2.4',
         '5.2.3',
         '5.2.2',
@@ -396,6 +1221,15 @@ void main() {
     for (final platform in TargetPlatform.values) {
       final pending = pendingReleaseNotes(prefs, platform: platform);
       expect(_versions(pending), [
+        '5.3.8',
+        if (_desktop(platform)) '5.3.7',
+        '5.3.6',
+        '5.3.5',
+        '5.3.4',
+        '5.3.3',
+        '5.3.2',
+        '5.3.1',
+        '5.3.0',
         '5.2.4',
         '5.2.3',
         '5.2.2',

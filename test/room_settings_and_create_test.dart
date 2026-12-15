@@ -768,6 +768,10 @@ void main() {
 
         await tester.pumpWidget(_roomHarness(owner, _opsRoom()));
         await botsShown(tester, find.byKey(const Key('room-header-medallion')));
+        await botsShown(
+          tester,
+          find.byKey(const Key('room-medallion-custom-image')),
+        );
         expect(
           find.byKey(const Key('room-medallion-custom-image')),
           findsOneWidget,
